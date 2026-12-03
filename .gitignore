@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Environment variables and secrets
+.env
+.env.*
+secrets/
+private/
+
+# Private keys
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Generated PKI and credentials
+certs/
+*.db
+
+# Logs and temporary files
+*.log
+tmp/
+temp/
+
+# Operating system
+.DS_Store
+Thumbs.db
