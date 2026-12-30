@@ -58,7 +58,6 @@ class StorageCabinet(Resource):
             self.unlocked_at = None
 
     def snapshot(self) -> dict[str, Any]:
-        # Fail-safe across restarts: an unlocked cabinet is persisted as locked.
         return {"locked": True, "unlock_count": self.unlock_count}
 
     def restore(self, state: dict[str, Any]) -> None:

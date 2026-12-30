@@ -48,7 +48,7 @@ See `config/devices.example.json` and `config/policies.example.json`.
 
 ## Responsible member
 
-Member 2: Protected Device & GATT Server. Integration contracts: [`docs/member2_interfaces.md`](../docs/member2_interfaces.md).
+João Silva(member 2): Protected Device & GATT Server. Integration contracts: [`docs/member2_interfaces.md`](../docs/member2_interfaces.md).
 
 ## Development status
 
