@@ -1,0 +1,18 @@
+{
+  "_comment": "UNSIGNED example of the 'payload' of a policy SignedBundle (bundle_type='policy'). The Authority signs {bundle_type, version, issued_at, issuer_id, payload[, expires_at]}. Devices verify it locally. Anything not matched by a rule is denied. '*' in actions never matches high-risk actions (unlock, start, maintenance-mode, configure-thresholds): those must be listed explicitly. Times are UTC HH:MM.",
+  "min_grant_policy_version": 1,
+  "rules": [
+    {"role": "lab-operator", "device_types": ["storage-cabinet"], "actions": ["status", "unlock", "lock"], "modes": ["normal"]},
+    {"role": "lab-operator", "device_types": ["environmental-sensor"], "actions": ["read-current", "read-history"], "modes": ["normal", "maintenance"]},
+    {"role": "lab-operator", "device_types": ["equipment-controller"], "actions": ["status", "start", "stop"], "modes": ["normal"]},
+
+    {"role": "technician", "device_types": ["*"], "actions": ["maintenance-mode"], "modes": ["normal", "maintenance"]},
+    {"role": "technician", "device_types": ["environmental-sensor"], "actions": ["read-current", "read-history"], "modes": ["normal", "maintenance"]},
+    {"role": "technician", "device_types": ["environmental-sensor"], "actions": ["configure-thresholds"], "modes": ["maintenance"]},
+    {"role": "technician", "device_types": ["storage-cabinet"], "actions": ["status", "lock"], "modes": ["normal", "maintenance"]},
+    {"role": "technician", "device_types": ["equipment-controller"], "actions": ["status", "stop"], "modes": ["normal", "maintenance"]},
+
+    {"role": "auditor", "device_types": ["storage-cabinet", "equipment-controller"], "actions": ["status"], "modes": ["normal", "maintenance"]},
+    {"role": "auditor", "device_types": ["environmental-sensor"], "actions": ["read-current", "read-history"], "modes": ["normal", "maintenance"]}
+  ]
+}

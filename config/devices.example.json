@@ -1,0 +1,48 @@
+{
+  "_comment": "Example Protected Device configuration (no secrets). Copy to a path outside the repo and point the paths at the demo PKI generated with the authority/ tooling (kept outside the repo). Relative paths are resolved against this file's directory; '~' is expanded.",
+  "session_protocol": "common.handshake:create_device_protocol",
+  "devices": [
+    {
+      "device_id": "3f6c1a2b9d8e4f7081a2b3c4d5e6f708",
+      "name": "Cabinet-A",
+      "device_type": "storage-cabinet",
+      "zone": "lab-1",
+      "cert": "~/.securelabble/pki/devices/3f6c1a2b9d8e4f7081a2b3c4d5e6f708/device.crt",
+      "key": "~/.securelabble/pki/devices/3f6c1a2b9d8e4f7081a2b3c4d5e6f708/device.key",
+      "ca_cert": "~/.securelabble/pki/ca.crt",
+      "intermediate_certs": [],
+      "policy_authority_cert": "~/.securelabble/pki/policy-authority.crt",
+      "initial_policy": "~/.securelabble/pki/policy_v1.json",
+      "initial_revocation": "~/.securelabble/pki/revocation_v1.json",
+      "state_dir": "~/.securelabble/device/3f6c1a2b9d8e4f7081a2b3c4d5e6f708",
+      "adapter": "hci0",
+      "require_ble_encryption": false,
+      "session": {"idle_timeout_s": 120, "max_lifetime_s": 1800, "handshake_timeout_s": 15}
+    },
+    {
+      "device_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "name": "EnvSensor-1",
+      "device_type": "environmental-sensor",
+      "zone": "lab-1",
+      "cert": "~/.securelabble/pki/devices/a1b2c3d4e5f60718293a4b5c6d7e8f90/device.crt",
+      "key": "~/.securelabble/pki/devices/a1b2c3d4e5f60718293a4b5c6d7e8f90/device.key",
+      "ca_cert": "~/.securelabble/pki/ca.crt",
+      "policy_authority_cert": "~/.securelabble/pki/policy-authority.crt",
+      "initial_policy": "~/.securelabble/pki/policy_v1.json",
+      "state_dir": "~/.securelabble/device/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "adapter": "hci0"
+    },
+    {
+      "device_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "name": "Controller-1",
+      "device_type": "equipment-controller",
+      "zone": "lab-2",
+      "cert": "~/.securelabble/pki/devices/0f1e2d3c4b5a69788796a5b4c3d2e1f0/device.crt",
+      "key": "~/.securelabble/pki/devices/0f1e2d3c4b5a69788796a5b4c3d2e1f0/device.key",
+      "ca_cert": "~/.securelabble/pki/ca.crt",
+      "policy_authority_cert": "~/.securelabble/pki/policy-authority.crt",
+      "initial_policy": "~/.securelabble/pki/policy_v1.json",
+      "state_dir": "~/.securelabble/device/0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+    }
+  ]
+}
