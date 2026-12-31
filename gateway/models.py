@@ -16,8 +16,10 @@ MAC_ADDRESS_RE = re.compile(r"^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
 VALID_DEVICE_TYPES = frozenset(
     {"storage-cabinet", "environmental-sensor", "equipment-controller"}
 )
+# Separation of duties (§11.3): ordinary operational roles (lab-operator,
+# technician, auditor) must not perform Gateway administrative mutations.
 AUTHORIZED_GATEWAY_ADMIN_ROLES = frozenset(
-    {"gateway-admin", "incident-responder", "technician"}
+    {"gateway-admin", "incident-responder"}
 )
 
 

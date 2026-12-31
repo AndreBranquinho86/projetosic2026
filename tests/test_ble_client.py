@@ -215,3 +215,99 @@ def test_client_discover_handshake_and_operation_flow() -> None:
         assert client.session_info.state == "closed"
 
     asyncio.run(_run())
+
+
+class _CloseAwareAdapter(_FakeSessionAdapter):
+    """Test adapter that mimics common.handshake raising SESSION_CLOSED_BY_PEER on close record."""
+
+    def unprotect_record(self, session: BleSessionInfo, record: bytes) -> bytes:
+        if record == b"REC:PEER_CLOSE":
+            err = RuntimeError("Peer closed the secure session.")
+            err.reason_code = "SESSION_CLOSED_BY_PEER"  # type: ignore[attr-defined]
+            raise err
+        if record == b"REC:TAMPERED":
+            err = RuntimeError("Integrity check failed.")
+            err.reason_code = "INTEGRITY_FAILURE"  # type: ignore[attr-defined]
+            raise err
+        return super().unprotect_record(session, record)
+
+
+def test_unsolicited_peer_close_record_closes_session_before_next_op() -> None:
+    dev = DiscoveredDevice(
+        address="AA:BB:CC:DD:EE:01",
+        name="Lab Cabinet 1",
+        rssi=-60,
+        service_uuids=(SERVICE_UUID,),
+    )
+    hs_reasm = FragmentReassembler()
+
+    def on_write(char_uuid: str, data: bytes) -> list[tuple[str, bytes]] | None:
+        if char_uuid.lower() == CHAR_HANDSHAKE_UUID.lower():
+            msg = hs_reasm.feed(data)
+            if msg == b"CLIENT_HELLO":
+                return [
+                    (CHAR_HANDSHAKE_UUID, f)
+                    for f in fragment_message(b"SERVER_HELLO", msg_id=200, max_chunk_size=64)
+                ]
+        return None
+
+    transport = MockBleTransport(devices=[dev], on_write=on_write)
+    client = SecureLabBleClient(transport=transport, session_adapter=_CloseAwareAdapter())
+
+    async def _run() -> None:
+        info = await client.connect_and_establish_session(dev.address, _dummy_auth_session())
+        assert info.state == "established"
+
+        # Simulate peer sending an unsolicited close record (e.g., idle timeout / rekey / revocation)
+        for frag in fragment_message(b"REC:PEER_CLOSE", msg_id=201, max_chunk_size=64):
+            transport.emit_notification(CHAR_SECURE_RECORD_UUID, frag)
+
+        with pytest.raises(BleClientError) as exc_info:
+            await client.send_operation(
+                resource="storage-cabinet",
+                action="status",
+                grant_id="grant-001",
+            )
+        assert exc_info.value.reason_code == "SESSION_CLOSED_BY_PEER"
+        assert client.session_info.state == "closed"
+
+    asyncio.run(_run())
+
+
+def test_unsolicited_tampered_record_fails_session_closed() -> None:
+    dev = DiscoveredDevice(
+        address="AA:BB:CC:DD:EE:01",
+        name="Lab Cabinet 1",
+        rssi=-60,
+        service_uuids=(SERVICE_UUID,),
+    )
+    hs_reasm = FragmentReassembler()
+
+    def on_write(char_uuid: str, data: bytes) -> list[tuple[str, bytes]] | None:
+        if char_uuid.lower() == CHAR_HANDSHAKE_UUID.lower():
+            msg = hs_reasm.feed(data)
+            if msg == b"CLIENT_HELLO":
+                return [
+                    (CHAR_HANDSHAKE_UUID, f)
+                    for f in fragment_message(b"SERVER_HELLO", msg_id=210, max_chunk_size=64)
+                ]
+        return None
+
+    transport = MockBleTransport(devices=[dev], on_write=on_write)
+    client = SecureLabBleClient(transport=transport, session_adapter=_CloseAwareAdapter())
+
+    async def _run() -> None:
+        await client.connect_and_establish_session(dev.address, _dummy_auth_session())
+        for frag in fragment_message(b"REC:TAMPERED", msg_id=211, max_chunk_size=64):
+            transport.emit_notification(CHAR_SECURE_RECORD_UUID, frag)
+
+        with pytest.raises(BleClientError) as exc_info:
+            await client.send_operation(
+                resource="storage-cabinet",
+                action="status",
+                grant_id="grant-001",
+            )
+        assert exc_info.value.reason_code == "INTEGRITY_FAILURE"
+        assert client.session_info.state == "failed"
+
+    asyncio.run(_run())

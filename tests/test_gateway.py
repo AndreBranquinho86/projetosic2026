@@ -52,25 +52,17 @@ def test_device_registration_validation_and_rbac(tmp_path: Path) -> None:
     dev_id = "11112222333344445555666677778888"
     fp = "a" * 64
 
-    # Lab Operator and Auditor must not modify Gateway registry.
-    with pytest.raises(RegistryError) as e_unauth:
-        reg.register_device(
-            device_id=dev_id,
-            name="Cabinet 1",
-            device_type="storage-cabinet",
-            cert_fingerprint=fp,
-            actor_role="lab-operator",
-        )
-    assert e_unauth.value.reason_code == "GATEWAY_ADMIN_UNAUTHORIZED"
-
-    with pytest.raises(RegistryError):
-        reg.register_device(
-            device_id=dev_id,
-            name="Cabinet 1",
-            device_type="storage-cabinet",
-            cert_fingerprint=fp,
-            actor_role="auditor",
-        )
+    # Lab Operator, Auditor, and Technician must not modify Gateway registry (§11.3).
+    for unauthorized_role in ("lab-operator", "auditor", "technician"):
+        with pytest.raises(RegistryError) as e_unauth:
+            reg.register_device(
+                device_id=dev_id,
+                name="Cabinet 1",
+                device_type="storage-cabinet",
+                cert_fingerprint=fp,
+                actor_role=unauthorized_role,
+            )
+        assert e_unauth.value.reason_code == "GATEWAY_ADMIN_UNAUTHORIZED"
 
     # MAC address rejected as device identifier.
     with pytest.raises(ValueError):

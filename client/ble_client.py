@@ -503,6 +503,8 @@ class SecureLabBleClient:
         self._connected_address = address
         self._hs_reassembler.reset()
         self._rec_reassembler.reset()
+        self._clear_queue(self._handshake_queue)
+        self._clear_queue(self._record_queue)
         await self.transport.start_notify(
             self.handshake_uuid,
             self._make_notify_handler(self._hs_reassembler, self._handshake_queue),
@@ -553,6 +555,10 @@ class SecureLabBleClient:
                 "SESSION_NOT_ESTABLISHED",
             )
 
+        # Drain unsolicited records (e.g., peer-initiated close on idle timeout,
+        # rekey threshold, or revocation) before sending a new operation.
+        await self._drain_pending_records()
+
         req = OperationRequest(
             resource=resource,
             action=action,
@@ -561,7 +567,13 @@ class SecureLabBleClient:
             params=dict(params or {}),
         )
         plaintext = json.dumps(req.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
-        protected = self.session_adapter.protect_record(self.session_info, plaintext)
+        try:
+            protected = self.session_adapter.protect_record(self.session_info, plaintext)
+        except Exception as exc:
+            reason = getattr(exc, "reason_code", "RECORD_PROTECT_FAILED")
+            await self._fail_and_disconnect(state="failed")
+            raise BleClientError(f"Failed to protect request record: {exc}", reason) from exc
+
         await self._send_fragmented(self.secure_record_uuid, protected)
 
         try:
@@ -569,7 +581,14 @@ class SecureLabBleClient:
         except asyncio.TimeoutError as exc:
             raise BleClientError("Timed out waiting for operation response.", "OPERATION_TIMEOUT") from exc
 
-        decrypted = self.session_adapter.unprotect_record(self.session_info, raw_record)
+        try:
+            decrypted = self.session_adapter.unprotect_record(self.session_info, raw_record)
+        except Exception as exc:
+            reason = getattr(exc, "reason_code", "RECORD_UNPROTECT_FAILED")
+            next_state = "closed" if reason == "SESSION_CLOSED_BY_PEER" else "failed"
+            await self._fail_and_disconnect(state=next_state)
+            raise BleClientError(str(exc), reason) from exc
+
         try:
             parsed = json.loads(decrypted.decode("utf-8"))
             response = OperationResponse.from_dict(parsed)
@@ -598,6 +617,7 @@ class SecureLabBleClient:
             self._connected_address = address
 
         self._mgmt_reassembler.reset()
+        self._clear_queue(self._mgmt_queue)
         await self.transport.start_notify(
             self.management_uuid,
             self._make_notify_handler(self._mgmt_reassembler, self._mgmt_queue),
@@ -659,3 +679,47 @@ class SecureLabBleClient:
         )
         for frag in fragments:
             await self.transport.write_char(char_uuid, frag, response=True)
+
+    @staticmethod
+    def _clear_queue(queue: asyncio.Queue[bytes]) -> None:
+        while not queue.empty():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+    async def _drain_pending_records(self) -> None:
+        if self.session_adapter is None:
+            return
+        while not self._record_queue.empty():
+            try:
+                stale_record = self._record_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            try:
+                # Validate queued record so authenticated peer-close or tampering
+                # immediately closes/invalidates the session (fail-closed).
+                self.session_adapter.unprotect_record(self.session_info, stale_record)
+            except Exception as exc:
+                reason = getattr(exc, "reason_code", "RECORD_UNPROTECT_FAILED")
+                next_state = "closed" if reason == "SESSION_CLOSED_BY_PEER" else "failed"
+                await self._fail_and_disconnect(state=next_state)
+                raise BleClientError(str(exc), reason) from exc
+
+    async def _fail_and_disconnect(self, *, state: str) -> None:
+        self.session_info.state = state
+        self._clear_queue(self._handshake_queue)
+        self._clear_queue(self._record_queue)
+        if self._connected_address is not None:
+            for char_uuid in (self.handshake_uuid, self.secure_record_uuid):
+                try:
+                    await self.transport.stop_notify(char_uuid)
+                except Exception:
+                    pass
+            try:
+                await self.transport.disconnect()
+            except Exception:
+                pass
+            finally:
+                self._connected_address = None
+        self.session_info = BleSessionInfo(state=state, peer_address=self.session_info.peer_address)

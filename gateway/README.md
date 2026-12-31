@@ -47,7 +47,7 @@ Endpoints exposed by `serve`:
 - The Gateway does **not** replace local authorization enforcement on protected devices (§11.2).
 - Protected devices remain able to enforce previously issued policies while temporarily offline (§3).
 - Signed bundles must verify against the Authority's ECDSA P-256 public key and strictly increase version numbers (rollbacks rejected).
-- Registry mutations and bundle publishing are restricted to authorized admin roles (`gateway-admin`, `incident-responder`, `technician`).
+- Registry mutations and bundle publishing are restricted to authorized admin roles (`gateway-admin`, `incident-responder`), enforcing separation of duties (§11.3).
 
 ## Responsible Member
 
