@@ -3,3 +3,4 @@ bleak
 bless
 pytest
 pyotp
+pytest-asyncio

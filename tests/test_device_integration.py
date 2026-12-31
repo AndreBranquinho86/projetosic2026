@@ -1,8 +1,8 @@
-"""End-to-end (in memory): Member 3's SecureLabBleClient <-> Member 2's DeviceGattServer.
+"""In-memory BLE integration tests for Member 3's client and Member 2's device.
 
-Uses the client's MockBleTransport, wired to the device GATT layer, so the real client
-framing, notification handling, request/response schema and management push are exercised.
-The session protocol is the FAKE one from the testkit until common/ exists.
+These tests use the testkit's deliberately fake session protocol to isolate transport,
+framing, authorization and management behavior. The real Member 4 handshake and record
+layer are exercised end-to-end in `test_member4_device_protocol.py`.
 """
 
 from __future__ import annotations

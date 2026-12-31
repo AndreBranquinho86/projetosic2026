@@ -1,8 +1,9 @@
 """Test-only helpers for the Protected Device: throw-away PKI, signers and a FAKE session.
 
-NOTHING here is secure. The fake session protocol exists only so that device logic
-(authorization, replay handling, lifecycle, BLE framing) can be tested before
-`common/` (Member 4) delivers the real handshake. It must never be used outside tests.
+NOTHING here is secure. The fake session protocol exists only to isolate device logic
+(authorization, replay handling, lifecycle, BLE framing) from cryptographic handshake
+details. The real Member 4 handshake is tested separately in
+`test_member4_device_protocol.py`. It must never be used outside tests.
 """
 
 from __future__ import annotations

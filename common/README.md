@@ -1,55 +1,68 @@
-# Common Security Protocol
+# Common Secure Protocol — Member 4
 
-## Purpose
+This package implements the client-side secure-session adapter and reusable protocol
+primitives for SecureLabBLE.
 
-The Common component provides the shared cryptographic protocol, secure message framing and validation mechanisms used by the SecureLabBLE Client and Protected Devices.
+## Current profile
 
-It ensures that both communication endpoints use the same protocol definitions and security mechanisms.
+- ECDSA P-256 / SHA-256 identity signatures.
+- Ephemeral ECDH P-256.
+- HKDF-SHA-256 key schedule with role-separated HMAC-SHA-256 Finished confirmations.
+- AES-128-GCM with independent client-to-device and device-to-client keys.
+- Canonical JSON handshake messages with duplicate-key and exact-field-set rejection.
+- Strict in-order 64-bit record sequence numbers and a conservative per-direction
+  limit of 2^20 records per AES-GCM key.
+- Authenticated record headers and session binding; malformed records and peer-close
+  notifications invalidate the local session.
 
-## Responsibilities
+## Important integration boundary
 
-- Implement the mutually authenticated secure-session handshake.
-- Support ephemeral key agreement and Forward Secrecy.
-- Authenticate the complete handshake transcript.
-- Derive session keys using HKDF.
-- Provide authenticated encryption and decryption for protected records.
-- Implement session identifiers and direction-specific sequence numbers.
-- Detect and reject replayed, stale or invalid records.
-- Define shared message types and protocol constants.
-- Implement safe message framing and fragmentation handling.
-- Define session termination, timeout and error behavior.
+`SecureSessionAdapterImpl` implements the interface expected by
+`client.ble_client.SecureSessionAdapter`. It requires:
+- the client certificate PEM;
+- a `trust_peer(certificate, role)` callback that validates the certificate chain,
+  validity, key usage, extended key usage, identity binding and revocation, and
+  returns the stable 128-bit identity;
+- `AuthSession.private_key_material` containing the matching PEM private key.
 
-## Cryptographic Profile
+The callback is intentionally mandatory: this module must not silently trust an
+unverified certificate. It must be wired to Member 1's PKI implementation.
 
-The initial recommended profile is:
+The device-side counterpart must implement the message exchange described in
+`docs/member4_interfaces.md`, verify the client's certificate and signed grant,
+and validate authorization locally. A valid certificate alone does not grant
+permission to execute an operation.
 
-- ECDSA with P-256 and SHA-256 for signatures.
-- ECDH with P-256 or X25519 for ephemeral key agreement.
-- HKDF-SHA-256 for key derivation.
-- AES-128-GCM or ChaCha20-Poly1305 for authenticated encryption.
-- SHA-256 for certificate fingerprints.
+## Record format
 
-All cryptographic algorithms must be provided by established libraries.
+Network byte order:
+`version:u8 | type:u8 | session_id:16 bytes | sequence:u64 | ciphertext_length:u32 | AES-GCM ciphertext+tag`
 
-## Security Requirements
+The 32-bit/64-bit sequence-derived 96-bit GCM nonce is unique for each record
+under a direction-specific key. The complete header is AEAD associated data.
+BLE fragmentation is handled by `client/ble_client.py`, not by this package.
 
-- No custom cryptographic algorithm implementations.
-- Fresh session keys for every handshake.
-- No nonce or sequence-number reuse under the same key.
-- Fail-closed handling of authentication and integrity failures.
-- Downgrade-resistant protocol negotiation.
-- Strict validation of record lengths and sequence numbers.
+## Tests
 
-## Responsible Member
+Run from the repository root:
 
-Member 4 — Secure Protocol
+```bash
+pytest -q tests/test_member4_protocol.py
+```
 
-## Development Status
+## Known integration work
 
-Not implemented yet.
+The device endpoint is implemented by `create_device_protocol()` against
+`device.session_interface`. The exact certificate identity/role OIDs, EKU profile,
+trust-chain distribution and revocation interfaces still require confirmation with
+Member 1. Do not use the protocol in a live deployment: this is an academic prototype
+and still requires integration testing with the final PKI and physical BLE hardware.
 
-## Related Components
 
-- `authority/` — Certificate validation and trust material.
-- `client/` — Client-side session establishment and record protection.
-- `device/` — Device-side session establishment and record protection.
+## Device-side integration
+
+The module exports `create_device_protocol()` for `device.main` to load using
+`common.handshake:create_device_protocol`. It implements the sans-IO
+`DeviceSessionProtocol` expected by `device/session_interface.py`. See
+`docs/member4_interfaces.md` for the shared handshake contract and the still-provisional
+X.509 identity mapping.
