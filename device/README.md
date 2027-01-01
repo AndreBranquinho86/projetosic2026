@@ -52,5 +52,10 @@ João Silva(member 2): Protected Device & GATT Server. Integration contracts: [`
 
 ## Development status
 
-Implemented and tested in memory against the real `client/` and `gateway/` code. Advertising verified on a BlueZ adapter.
-Waiting on `common/` (handshake/record protection) and `authority/` (PKI profiles, grant issuance) for end-to-end BLE tests.
+Integrated with the rest of the system and tested end to end in memory: certificates, grants and the
+signed policy from `authority/` (`python -m authority.cli provision-device` generates a ready-to-use
+`devices.json` for this device), the real handshake and AES-GCM records from `common/`, and the real
+`client/` and `gateway/` code. Advertising verified on a BlueZ adapter. The full session over the air is
+part of the final demonstration.
+
+Controlled attack owned by this component: `attacks/privilege_violation/`. Measurements: `docs/member2_measurements.md`.

@@ -94,7 +94,7 @@ def _eval(dtype, action, raw_grant, *, peer=None, mode="normal", state=None, now
     gid = raw_grant.get("grant_id", "x")
     return evaluate(
         device=_ctx(dtype, mode, zone), policy_state=state or _state(),
-        peer=peer or _peer(raw_grant["subject_id"]), grants={gid: slot},
+        peer=peer or _peer(raw_grant["subject_id"], roles=(raw_grant.get("role", ""),)), grants={gid: slot},
         action=action, grant_id=gid, now=now or datetime.now(timezone.utc),
     )
 
@@ -192,6 +192,8 @@ def test_role_must_match_certified_roles() -> None:
     d = _eval("storage-cabinet", "status", g, peer=_peer(user, roles=["lab-operator"]))
     assert d.reason_code == Reason.ROLE_NOT_CERTIFIED
     assert _eval("storage-cabinet", "status", g, peer=_peer(user, roles=["technician"])).allowed
+    # Roles are mandatory in user certificates: a certificate without roles is denied.
+    assert _eval("storage-cabinet", "status", g, peer=_peer(user, roles=[])).reason_code == Reason.ROLE_NOT_CERTIFIED
 
 
 def test_policy_version_binding() -> None:

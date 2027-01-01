@@ -69,7 +69,8 @@ class Peer:
         self.grant = PKI.grant(self.subject, role, actions, device_types=[dtype or dev.identity.device_type])
         self.seq = 0
         self.serial = serial
-        out = dev.on_handshake_message(hello(self.subject, [self.grant], roles, serial=serial))
+        certified = roles if roles is not None else [role]
+        out = dev.on_handshake_message(hello(self.subject, [self.grant], certified, serial=serial))
         assert out and out[0][0] == CHAR_HANDSHAKE_UUID
 
     def raw_request(self, action, params=None, *, request_id=None, ts=None, resource=None, grant_id=None):
@@ -225,6 +226,13 @@ def test_auditor_read_only(tmp_path) -> None:
     assert a.op("status")["decision"] == "allowed"
     assert a.op("unlock")["reason_code"] == Reason.POLICY_DENY
     assert a.op("lock")["reason_code"] == Reason.POLICY_DENY
+
+
+def test_certificate_without_roles_is_denied(tmp_path) -> None:
+    # Roles are mandatory in user certificates (Authority profile): none certified -> deny.
+    dev, _, _ = make_device(tmp_path, "storage-cabinet")
+    p = Peer(dev, "lab-operator", ["status"], roles=[])
+    assert p.op("status")["reason_code"] == Reason.ROLE_NOT_CERTIFIED
 
 
 def test_no_policy_denies_everything(tmp_path) -> None:

@@ -33,7 +33,7 @@ Tudo o que aqui está é verificado por testes automáticos (`tests/test_device_
 | `key` | Chave privada P-256 do device (PEM, PKCS8) | permissões `0600` (recusa se group/others tiverem acesso), tem de corresponder ao certificado; pode estar cifrada (passphrase em `SLB_DEVICE_KEY_PASSPHRASE`) |
 | `policy_authority_cert` | Certificado de quem assina **políticas, revogações e grants** (perfil `policy-authority`) | assinado pela CA, chave ECDSA P-256 |
 
-> **Por decidir convosco:** OID/EKU exato de cada perfil (`device`, `user-client`, `gateway`, `policy-authority`) e onde fica o papel do utilizador no certificado. O handshake (Membro 4) tem de extrair `subject_id` e `roles` **do certificado verificado**.
+> **Decidido pelo Membro 1** (`authority/README.md`): identidade (128 bits hex) no CN e no SAN `urn:securelabble:<perfil>/<id>`; papéis em `OU=role:<papel>`, **obrigatórios** nos certificados de utilizador; EKU `clientAuth` (utilizador), `serverAuth` (device), ambos (gateway) e `codeSigning` (policy authority). O handshake (Membro 4) extrai `subject_id` e `roles` **do certificado verificado**.
 
 ### 1.2 Formato do grant (proposta, §11.1)
 
@@ -62,7 +62,7 @@ Regras aplicadas pelo device:
 * Campos desconhecidos → `GRANT_INVALID`. Pelo menos um de `device_types` / `device_ids` e pelo menos uma ação.
 * `"*"` em `actions` **nunca** cobre ações de alto risco (`unlock`, `start`, `maintenance-mode`, `configure-thresholds`).
 * `subject_id` tem de ser igual ao do peer autenticado (grant roubado → `GRANT_SUBJECT_MISMATCH`).
-* Se o certificado do utilizador tiver papéis, `role` tem de estar entre eles (`ROLE_NOT_CERTIFIED`).
+* `role` tem de estar entre os papéis do certificado verificado. Um certificado sem papéis é negado (`ROLE_NOT_CERTIFIED`, fail-closed).
 * `min_grant_policy_version ≤ policy_version ≤ versão da política instalada`.
 
 ### 1.3 Política (payload do `SignedBundle` com `bundle_type = "policy"`)
@@ -98,10 +98,16 @@ Compatibilidade testada em `tests/test_device_integration.py`, usando o `SecureL
 
 ### Observações sobre o código do Membro 3
 
-1. `SecureLabBleClient` pode receber **records não pedidos**: o device envia um *close record* na característica Secure Record quando há idle timeout, tempo de vida máximo, rekey ou revogação do peer. Hoje esse record fica em `_record_queue` e é lido pelo `send_operation` seguinte como se fosse a resposta. Sugestão: o adapter devolve um tipo "close" e o cliente trata-o, ou limpar a fila antes de cada pedido.
-2. Com o MTU mínimo (fragmentos de 20 B, ou seja 12 B úteis) e `DEFAULT_MAX_FRAGMENTS = 256`, nenhuma mensagem passa de 3072 B. Um handshake com a cadeia de certificados tem de caber nisto, ou o MTU tem de ser negociado acima de 23 (o BlueZ normalmente negocia).
+1. ~~Records não pedidos~~ **Resolvido** (commit `ece17da`): o cliente trata agora o *close record* que o device envia quando há idle timeout, tempo de vida máximo, rekey ou revogação do peer, em vez de o ler como resposta ao pedido seguinte.
+2. Com o MTU mínimo (fragmentos de 20 B, ou seja 12 B úteis) e `DEFAULT_MAX_FRAGMENTS = 256`, nenhuma mensagem passa de 3072 B. Um handshake com a cadeia de certificados tem de caber nisto, ou o MTU tem de ser negociado acima de 23 (o BlueZ normalmente negocia). Medido com o protocolo real do Membro 4: a maior mensagem de handshake tem 1198 B, por isso cabe mesmo com o MTU mínimo, desde que não haja certificados intermédios.
 3. `requirements.txt`: o código usa `not_valid_before_utc`, que só existe a partir de `cryptography>=42`. O Python do sistema (Ubuntu 22.04) traz a 3.4.8. Pus o mínimo de versões no ficheiro.
-4. `AUTHORIZED_GATEWAY_ADMIN_ROLES` inclui `technician`. Pela §11.3 (separação de funções) talvez seja melhor deixar só `gateway-admin` (e eventualmente `incident-responder`).
+4. ~~`technician` como admin do gateway~~ **Resolvido** (commit `ece17da`): `AUTHORIZED_GATEWAY_ADMIN_ROLES` passou a ser só `gateway-admin` e `incident-responder` (separação de funções, §11.3).
+5. Em aberto: `BleakTransport` em `client/ble_client.py` usa sempre o adaptador BLE por omissão. Numa máquina com dois
+   adaptadores (interno + dongle) o cliente pode ficar no errado. Sugestão: um parâmetro `adapter` passado ao bleak
+   (`bluez={"adapter": "hci1"}` no `BleakScanner` e no `BleakClient`, resolvendo o dispositivo nesse adaptador antes de
+   ligar). O laboratório de ataques já faz isto em `tests/_lab_env.py` (`AdapterBleakTransport`). Nota: device e
+   cliente no **mesmo** PC (dois adaptadores) não funciona com o BlueZ (descobre, mas não liga); a demonstração
+   precisa de duas máquinas.
 
 ---
 

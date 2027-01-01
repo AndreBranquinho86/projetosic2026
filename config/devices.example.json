@@ -1,5 +1,5 @@
 {
-  "_comment": "Example Protected Device configuration (no secrets). Copy to a path outside the repo and point the paths at the demo PKI generated with the authority/ tooling (kept outside the repo). Relative paths are resolved against this file's directory; '~' is expanded.",
+  "_comment": "Example Protected Device configuration (no secrets). `python -m authority.cli provision-device` generates an equivalent file next to the device's credentials (outside the repo); this copy documents the fields. Relative paths are resolved against this file's directory; '~' is expanded.",
   "session_protocol": "common.handshake:create_device_protocol",
   "devices": [
     {
