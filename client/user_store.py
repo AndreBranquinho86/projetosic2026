@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
 from .crypto_storage import (
     CryptoStorageError,
     decrypt_secret,
@@ -210,20 +214,74 @@ class UserStore:
         password: str,
         private_key_path: str | Path,
         *,
+        private_key_passphrase: bytes | None = None,
         remove_source: bool = False,
     ) -> str:
         """Encrypt a user's private key at rest and link it to the user record (§7.3)."""
         record = self._require_verified_user(username, password)
-        raw_key = Path(private_key_path).read_bytes()
+        if not record.cert_path:
+            raise UserStoreError("Attach the user's certificate before importing its private key.")
+        raw_key = bytearray()
+        normalized_key = bytearray()
         try:
-            enc_path = self._store_encrypted_private_key(record.user_id, raw_key, password)
+            raw_key.extend(Path(private_key_path).read_bytes())
+            key = serialization.load_pem_private_key(
+                bytes(raw_key), password=private_key_passphrase
+            )
+            if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(
+                key.curve, ec.SECP256R1
+            ):
+                raise UserStoreError("User private key must be ECDSA P-256.")
+            cert = x509.load_pem_x509_certificate(Path(record.cert_path).read_bytes())
+            key_public = key.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            cert_public = cert.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            if key_public != cert_public:
+                raise UserStoreError("User private key does not match the attached certificate.")
+            subject_ids = {
+                attr.value.lower()
+                for attr in cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+            }
+            if record.user_id not in subject_ids:
+                raise UserStoreError("Attached certificate identity does not match the local user.")
+            cert_roles = {
+                attr.value.removeprefix("role:")
+                for attr in cert.subject.get_attributes_for_oid(
+                    x509.oid.NameOID.ORGANIZATIONAL_UNIT_NAME
+                )
+                if attr.value.startswith("role:")
+            }
+            if not set(record.roles).issubset(cert_roles):
+                raise UserStoreError("Attached certificate does not certify all local user roles.")
+
+            normalized_key.extend(
+                key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+            enc_path = self._store_encrypted_private_key(
+                record.user_id, normalized_key, password
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            raise UserStoreError(f"Cannot import user private key: {exc}") from exc
         finally:
-            del raw_key
+            zeroize(raw_key)
+            zeroize(normalized_key)
         record.encrypted_key_path = str(enc_path)
         record.updated_at = utc_now_iso()
         self.save()
         if remove_source:
-            Path(private_key_path).unlink(missing_ok=True)
+            try:
+                Path(private_key_path).unlink()
+            except FileNotFoundError:
+                pass
         return str(enc_path)
 
     def decrypt_private_key(self, record: UserRecord, password: str) -> bytearray | None:
