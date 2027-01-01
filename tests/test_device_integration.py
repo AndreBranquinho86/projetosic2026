@@ -58,7 +58,7 @@ def _wire(tmp_path, dtype="storage-cabinet", mtu=20):
 
 
 async def _session(transport, subject, grant, role, *, adapter=None):
-    adapter = adapter or FakeClientAdapter(subject)
+    adapter = adapter or FakeClientAdapter(subject, roles=[role.value])
     client = SecureLabBleClient(transport=transport, session_adapter=adapter)
     devices = await client.discover(timeout=0.1)
     assert devices[0].public_status.device_type in {dc.DEVICE_TYPE_CABINET, dc.DEVICE_TYPE_SENSOR, dc.DEVICE_TYPE_CONTROLLER}

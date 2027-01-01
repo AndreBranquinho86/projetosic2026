@@ -221,7 +221,7 @@ async def test_real_protocol_through_protected_device_and_mock_ble(tmp_path):
     )
 
     subject_id = "9" * 32
-    client_key, client_cert = PKI.issue(subject_id)
+    client_key, client_cert = PKI.issue(subject_id, roles=("lab-operator",))
     client_cert_pem = client_cert.public_bytes(serialization.Encoding.PEM)
     client_key_pem = client_key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()

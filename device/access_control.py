@@ -114,8 +114,9 @@ def evaluate(
         return deny(Reason.GRANT_NOT_YET_VALID)
     if now > g.not_after:
         return deny(Reason.GRANT_EXPIRED)
-    # Roles certified in the X.509 certificate (if the profile carries them) must agree
-    if peer.roles and g.role not in peer.roles:
+    # the grant's role must be in the certificate, roles are mandatory in user certificates
+    # so a certificate without roles is denied (fail closed)
+    if g.role not in peer.roles:
         return deny(Reason.ROLE_NOT_CERTIFIED)
     if not (policy.min_grant_policy_version <= g.policy_version <= policy.version):
         return deny(Reason.GRANT_POLICY_VERSION_INVALID)

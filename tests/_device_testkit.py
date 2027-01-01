@@ -63,12 +63,15 @@ def make_cert(
     ca: bool = False,
     not_before: datetime | None = None,
     not_after: datetime | None = None,
+    roles: tuple[str, ...] = (),
 ) -> x509.Certificate:
     nb = not_before or now_utc() - timedelta(days=1)
     na = not_after or now_utc() + timedelta(days=30)
     builder = (
         x509.CertificateBuilder()
-        .subject_name(_name(subject_cn))
+        .subject_name(x509.Name(list(_name(subject_cn)) + [
+            x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, f"role:{r}") for r in roles
+        ]))
         .issuer_name(issuer_cert.subject if issuer_cert else _name(subject_cn))
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
