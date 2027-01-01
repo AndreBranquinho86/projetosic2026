@@ -40,6 +40,9 @@ python -m client.cli interactive
 ## Security Notes
 
 - Passwords, hashes, TOTP secrets, OTP codes, and private keys are never logged or committed to Git.
+- `user-attach --key` accepts an Authority-encrypted PEM; it prompts for that key's passphrase,
+  checks the key against the attached certificate and local user identity, then stores it
+  encrypted with the local user's password.
 - RSSI reported during BLE scanning is informational only and is never treated as proof of identity (§6.3).
 - Protected devices remain the sole Policy Decision/Enforcement Point (§11.2).
 - Connecting to a device without a real `SecureSessionAdapter` (from `common/`) fails closed (`SESSION_PROTOCOL_NOT_CONFIGURED`).

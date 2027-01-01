@@ -1,6 +1,8 @@
 """Interoperability tests for Authority-issued certificates and signed objects."""
 
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -15,6 +17,7 @@ from authority.pki import (
     validate_certificate,
     write_private_key,
 )
+from authority.provisioning import provision_device, provision_user
 from authority.signed_objects import sign_authorization_grant, sign_policy, sign_revocations
 from common.handshake import _extract_roles, _extract_subject_id
 from device.signed_objects import (
@@ -26,6 +29,7 @@ from device.signed_objects import (
     verify_issued_by,
     verify_bundle,
 )
+from device.main import load_config
 from gateway.models import SignedBundle as GatewaySignedBundle
 from gateway.verifier import verify_signed_bundle
 
@@ -184,3 +188,96 @@ def test_revocation_signing_rejects_malformed_identifiers(ca) -> None:
     )
     with pytest.raises(AuthorityError, match="128-bit"):
         sign_revocations(policy_key, version=1, revoked_ids=["not-an-id"])
+
+
+def test_user_provisioning_package_contains_client_compatible_grant(tmp_path, ca) -> None:
+    ca_key, ca_cert = ca
+    policy_key, policy_cert = issue_certificate(
+        ca_cert, ca_key, "policy-authority", "policy-authority"
+    )
+    result = provision_user(
+        ca_cert=ca_cert,
+        ca_key=ca_key,
+        authority_cert=policy_cert,
+        authority_key=policy_key,
+        roles=["lab-operator"],
+        grant_role="lab-operator",
+        actions=["status", "unlock"],
+        device_types=["storage-cabinet"],
+        device_ids=[],
+        policy_version=1,
+        output_dir=tmp_path / "users" / "alice",
+        key_passphrase=b"authority-key-passphrase",
+    )
+
+    cert = x509.load_pem_x509_certificate(
+        (tmp_path / "users" / "alice" / result["certificate"]).read_bytes()
+    )
+    grant_data = json.loads(
+        (tmp_path / "users" / "alice" / result["grant"]).read_text(encoding="utf-8")
+    )
+    grant = AuthorizationGrant.parse_and_verify(
+        grant_data, public_key=policy_cert.public_key()
+    )
+    assert grant.subject_id == result["user_id"]
+    assert _extract_subject_id(cert) == result["user_id"]
+    assert Path(tmp_path / "users" / "alice" / result["private_key"]).exists()
+
+
+def test_device_provisioning_package_is_loadable_by_device_config(tmp_path, ca) -> None:
+    ca_key, ca_cert = ca
+    policy_key, policy_cert = issue_certificate(
+        ca_cert, ca_key, "policy-authority", "policy-authority"
+    )
+    policy = sign_policy(
+        policy_key, version=1, payload=default_policy_payload()
+    )
+    policy_path = tmp_path / "policy-v1.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    output = tmp_path / "device-package"
+    result = provision_device(
+        ca_cert=ca_cert,
+        ca_key=ca_key,
+        authority_cert=policy_cert,
+        authority_key=policy_key,
+        policy_path=policy_path,
+        revocation_path=None,
+        device_type="storage-cabinet",
+        name="Cabinet-A",
+        zone="lab-1",
+        output_dir=output,
+        key_passphrase=b"authority-key-passphrase",
+    )
+    config, session_protocol = load_config(
+        output / result["config"], result["device_id"]
+    )
+
+    assert session_protocol == "common.handshake:create_device_protocol"
+    assert config.device_id == result["device_id"]
+    assert config.cert.is_file()
+    assert config.initial_policy is not None and config.initial_policy.is_file()
+
+
+def test_device_provisioning_rejects_malformed_signed_policy(tmp_path, ca) -> None:
+    ca_key, ca_cert = ca
+    policy_key, policy_cert = issue_certificate(
+        ca_cert, ca_key, "policy-authority", "policy-authority"
+    )
+    malformed_policy = tmp_path / "malformed-policy.json"
+    malformed_policy.write_text("[]", encoding="utf-8")
+    output = tmp_path / "device-package"
+    with pytest.raises(AuthorityError, match="must be a JSON object"):
+        provision_device(
+            ca_cert=ca_cert,
+            ca_key=ca_key,
+            authority_cert=policy_cert,
+            authority_key=policy_key,
+            policy_path=malformed_policy,
+            revocation_path=None,
+            device_type="storage-cabinet",
+            name="Cabinet-A",
+            zone="lab-1",
+            output_dir=output,
+            key_passphrase=b"authority-key-passphrase",
+        )
+    assert not output.exists()

@@ -37,6 +37,7 @@ HEX128_RE = re.compile(r"[0-9a-f]{32}")
 HEX256_RE = re.compile(r"[0-9a-f]{64}")
 
 
+# Normalize revocation values and remove duplicates before signing.
 def _revocation_entries(values: list[str] | tuple[str, ...], field: str) -> list[str]:
     if not isinstance(values, (list, tuple)) or len(values) > 10_000:
         raise AuthorityError(f"{field} must be a list of at most 10000 entries.")
@@ -75,6 +76,7 @@ def _json_object(value: dict[str, Any], name: str) -> dict[str, Any]:
         raise AuthorityError(f"{name} is not valid canonical JSON: {exc}") from exc
 
 
+# Build a grant only for roles certified on the subject's trusted certificate.
 def sign_authorization_grant(
     signing_key: ec.EllipticCurvePrivateKey,
     *,
@@ -136,6 +138,7 @@ def sign_authorization_grant(
     if any(device_type != "*" and device_type not in KNOWN_DEVICE_TYPES for device_type in device_types):
         raise AuthorityError("Grant contains an unknown device type.")
     try:
+        # Sign canonical data, then parse it with the device's own grant validator.
         data["signature"] = sign(signing_key, canonical_json(data))
         AuthorizationGrant.parse_and_verify(data, public_key=signing_key.public_key())
     except (CryptoError, SignedObjectError, TypeError, ValueError) as exc:
@@ -174,6 +177,7 @@ def sign_bundle(
         if expires_at <= issued:
             raise AuthorityError("expires_at must be later than issued_at.")
     try:
+        # Reuse device-side parsing so invalid payloads cannot be published.
         body["signature"] = sign(signing_key, canonical_json(body))
         parsed = SignedBundle.from_dict(body)
         if bundle_type == "policy":
@@ -194,6 +198,7 @@ def sign_policy(
     issued_at: datetime | None = None,
     expires_at: datetime | None = None,
 ) -> dict[str, Any]:
+    # Keep policy creation on the same signing and validation path as other bundles.
     return sign_bundle(
         signing_key,
         bundle_type="policy",
@@ -217,6 +222,7 @@ def sign_revocations(
     issued_at: datetime | None = None,
     expires_at: datetime | None = None,
 ) -> dict[str, Any]:
+    # Normalize each revocation category before placing it in the signed payload.
     payload = {
         "revoked_ids": _revocation_entries(revoked_ids, "revoked_ids"),
         "revoked_cert_fingerprints": _revocation_entries(

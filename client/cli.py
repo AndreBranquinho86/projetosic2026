@@ -210,9 +210,16 @@ def _cmd_user_attach(store: UserStore, args: argparse.Namespace) -> int:
             store.attach_grant(args.username, args.grant)
             print(f"Attached grant to '{args.username}'.")
         if args.key:
+            key_passphrase = getpass.getpass(
+                "Private key passphrase (leave blank if the PEM is unencrypted): "
+            )
             pw = getpass.getpass("User password (to encrypt private key at rest): ")
             enc = store.import_private_key(
-                args.username, pw, args.key, remove_source=args.remove_source_key
+                args.username,
+                pw,
+                args.key,
+                private_key_passphrase=key_passphrase.encode("utf-8") or None,
+                remove_source=args.remove_source_key,
             )
             print(f"Encrypted private key stored at: {enc}")
     except (UserStoreError, CryptoStorageError, OSError) as exc:
@@ -418,7 +425,9 @@ def build_parser() -> argparse.ArgumentParser:
     u_attach.add_argument("username")
     u_attach.add_argument("--cert", default=None)
     u_attach.add_argument("--grant", default=None)
-    u_attach.add_argument("--key", default=None, help="Path to PEM private key to encrypt at rest.")
+    u_attach.add_argument(
+        "--key", default=None, help="Path to PEM private key (encrypted or unencrypted)."
+    )
     u_attach.add_argument("--remove-source-key", action="store_true")
 
     u_pw = sub.add_parser("user-password", help="Rotate user password & re-encrypt secrets.")

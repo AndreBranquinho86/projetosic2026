@@ -16,7 +16,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from common.crypto import CryptoError, load_private_key_pem
 from device.constants import KNOWN_ROLES
 
-
+# Keep certificate IDs and EKUs aligned with the shared handshake profiles.
 HEX128_RE = re.compile(r"[0-9a-f]{32}")
 CERTIFICATE_PROFILES = {
     "user-client": (ExtendedKeyUsageOID.CLIENT_AUTH,),
@@ -30,6 +30,8 @@ IDENTIFIED_PROFILES = frozenset({"user-client", "device", "gateway"})
 class AuthorityError(ValueError):
     """Raised when PKI input is invalid or certificate validation fails."""
 
+
+# --- P-256 key and key-pair checks -------------------------------------------
 
 def generate_private_key() -> ec.EllipticCurvePrivateKey:
     return ec.generate_private_key(ec.SECP256R1())
@@ -70,6 +72,16 @@ def _check_key_pair(key: ec.EllipticCurvePrivateKey, cert: x509.Certificate) -> 
     ):
         raise AuthorityError("Private key does not match the certificate.")
 
+
+def validate_certificate_keypair(
+    cert: x509.Certificate,
+    key: ec.EllipticCurvePrivateKey,
+) -> None:
+    """Ensure a private key corresponds to the public key in a certificate."""
+    _check_key_pair(_check_p256_key(key), cert)
+
+
+# --- Root CA validation and creation -----------------------------------------
 
 def _validate_ca_certificate(
     cert: x509.Certificate,
@@ -126,8 +138,10 @@ def create_ca(
         .issuer_name(subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
+        # Allow five minutes of clock skew when a freshly issued cert is checked.
         .not_valid_before(ref.astimezone(timezone.utc) - timedelta(minutes=5))
         .not_valid_after(ref.astimezone(timezone.utc) + timedelta(days=validity_days))
+        # A path length of zero permits leaf certificates but no intermediate CAs.
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(
             x509.KeyUsage(
@@ -149,6 +163,8 @@ def create_ca(
     return key, cert
 
 
+# --- Leaf certificate issuance -----------------------------------------------
+
 def issue_certificate(
     issuer_cert: x509.Certificate,
     issuer_key: ec.EllipticCurvePrivateKey,
@@ -166,6 +182,7 @@ def issue_certificate(
     ref = now or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         raise AuthorityError("Certificate creation time must include a timezone.")
+    # Only the configured self-signed root may issue certificates in this profile.
     _validate_ca_certificate(issuer_cert, key=issuer_key, now=ref)
     if profile not in CERTIFICATE_PROFILES:
         raise AuthorityError(f"Unsupported certificate profile: {profile!r}.")
@@ -185,6 +202,7 @@ def issue_certificate(
     elif normalized_roles:
         raise AuthorityError("Roles may only be assigned to user-client certificates.")
 
+    # The handshake reads IDs from CN/SAN and roles from OU attributes.
     subject_attributes = [x509.NameAttribute(NameOID.COMMON_NAME, identity)]
     subject_attributes.extend(
         x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, f"role:{role}")
@@ -233,6 +251,8 @@ def issue_certificate(
     return key, cert
 
 
+# --- Certificate identity and role extraction --------------------------------
+
 def certificate_identity(cert: x509.Certificate) -> str:
     """Extract the single 128-bit identity from a user/device/gateway certificate."""
     values = [
@@ -250,6 +270,7 @@ def certificate_identity(cert: x509.Certificate) -> str:
         )
     except x509.ExtensionNotFound:
         pass
+    # Accept the final ID component of the supported CN/SAN naming forms.
     identities = {
         value.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
         for value in values
@@ -269,6 +290,8 @@ def certificate_roles(cert: x509.Certificate) -> tuple[str, ...]:
     return tuple(dict.fromkeys(roles))
 
 
+# --- Leaf certificate validation ---------------------------------------------
+
 def validate_certificate(
     cert: x509.Certificate,
     issuer_cert: x509.Certificate,
@@ -287,6 +310,7 @@ def validate_certificate(
     for label, candidate in (("certificate", cert), ("issuer", issuer_cert)):
         if not candidate.not_valid_before_utc <= ref <= candidate.not_valid_after_utc:
             raise AuthorityError(f"{label.capitalize()} is outside its validity period.")
+    # Verify the pinned root before using it to validate the leaf.
     _validate_ca_certificate(issuer_cert, now=ref)
     if cert.issuer != issuer_cert.subject:
         raise AuthorityError("Certificate issuer does not match the configured CA.")
@@ -300,6 +324,7 @@ def validate_certificate(
         raise AuthorityError("Certificate is missing a required X.509 extension.") from exc
     if leaf_constraints.ca or not leaf_usage.digital_signature:
         raise AuthorityError("Leaf certificate has invalid CA constraints or key usage.")
+    # Reject extra as well as missing EKUs so each certificate has one clear profile.
     if set(CERTIFICATE_PROFILES[profile]) != set(eku):
         raise AuthorityError(f"Certificate does not have the {profile!r} extended key usage.")
     _check_public_key(cert)
@@ -313,6 +338,7 @@ def validate_certificate(
     except InvalidSignature as exc:
         raise AuthorityError("Certificate signature is invalid.") from exc
 
+    # Bind the verified certificate to the requested ID and certified roles.
     if profile in IDENTIFIED_PROFILES:
         if identity is not None and not HEX128_RE.fullmatch(identity.strip().lower()):
             raise AuthorityError("Expected identity must be a 128-bit hexadecimal identifier.")
@@ -332,6 +358,8 @@ def certificate_pem(cert: x509.Certificate) -> bytes:
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
+# --- Encrypted private-key file handling -------------------------------------
+
 def write_private_key(
     path: str | Path,
     key: ec.EllipticCurvePrivateKey,
@@ -349,6 +377,7 @@ def write_private_key(
         serialization.BestAvailableEncryption(passphrase),
     )
     try:
+        # Exclusive creation prevents replacing an already provisioned private key.
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as exc:
         raise AuthorityError(f"Refusing to overwrite existing private key '{destination}'.") from exc

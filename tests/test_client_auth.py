@@ -8,7 +8,10 @@ from urllib.parse import parse_qs, urlparse
 
 import pyotp
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
+from authority.pki import create_ca, issue_certificate, write_private_key
 from client.auth import AuthenticationError, LocalAuthenticator
 from client.crypto_storage import (
     CryptoStorageError,
@@ -221,3 +224,78 @@ def test_role_management_and_password_rotation(tmp_path: Path) -> None:
     store.remove_role("carol", Role.AUDITOR)
     with pytest.raises(UserStoreError):
         store.remove_role("carol", Role.TECHNICIAN)
+
+
+def test_import_encrypted_authority_key_for_local_client_use(tmp_path: Path) -> None:
+    ca_key, ca_cert = create_ca()
+    user_id = "0123456789abcdef0123456789abcdef"
+    signing_key, cert = issue_certificate(
+        ca_cert, ca_key, user_id, "user-client", roles=["lab-operator"]
+    )
+    cert_path = tmp_path / "user.crt"
+    key_path = tmp_path / "user.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    authority_passphrase = b"authority-key-passphrase"
+    write_private_key(key_path, signing_key, authority_passphrase)
+
+    store = UserStore(tmp_path / "users.json")
+    user_password = "LocalUserPass!2027"
+    store.create_user(
+        "alice",
+        user_password,
+        [Role.LAB_OPERATOR],
+        user_id=user_id,
+        cert_path=str(cert_path),
+    )
+    store.import_private_key(
+        "alice",
+        user_password,
+        key_path,
+        private_key_passphrase=authority_passphrase,
+    )
+
+    record = store.get_user("alice")
+    assert record is not None and record.encrypted_key_path is not None
+    encrypted_at_rest = Path(record.encrypted_key_path).read_bytes()
+    assert b"ENCRYPTED PRIVATE KEY" not in encrypted_at_rest
+    key_material = store.decrypt_private_key(record, user_password)
+    assert key_material is not None
+    try:
+        imported_key = serialization.load_pem_private_key(bytes(key_material), password=None)
+    finally:
+        zeroize(key_material)
+    assert isinstance(imported_key, ec.EllipticCurvePrivateKey)
+    assert imported_key.public_key().public_numbers() == cert.public_key().public_numbers()
+
+
+def test_import_private_key_rejects_wrong_certificate_binding(tmp_path: Path) -> None:
+    ca_key, ca_cert = create_ca()
+    user_id = "0123456789abcdef0123456789abcdef"
+    _, cert = issue_certificate(
+        ca_cert, ca_key, user_id, "user-client", roles=["lab-operator"]
+    )
+    other_key, _ = issue_certificate(
+        ca_cert, ca_key, "fedcba9876543210fedcba9876543210", "user-client",
+        roles=["lab-operator"],
+    )
+    cert_path = tmp_path / "user.crt"
+    key_path = tmp_path / "other.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    write_private_key(key_path, other_key, b"authority-key-passphrase")
+
+    store = UserStore(tmp_path / "users.json")
+    user_password = "LocalUserPass!2027"
+    store.create_user(
+        "alice",
+        user_password,
+        [Role.LAB_OPERATOR],
+        user_id=user_id,
+        cert_path=str(cert_path),
+    )
+    with pytest.raises(UserStoreError, match="does not match"):
+        store.import_private_key(
+            "alice",
+            user_password,
+            key_path,
+            private_key_passphrase=b"authority-key-passphrase",
+        )

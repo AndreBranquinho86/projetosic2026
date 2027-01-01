@@ -12,6 +12,8 @@ import sys
 from typing import Any
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+
 from common.crypto import load_private_key_pem
 from device.constants import KNOWN_ROLES
 
@@ -21,15 +23,18 @@ from .pki import (
     certificate_pem,
     create_ca,
     issue_certificate,
+    load_encrypted_private_key,
     validate_certificate,
     write_private_key,
 )
-from .signed_objects import sign_authorization_grant, sign_bundle
+from .provisioning import provision_device, provision_user
+from .signed_objects import sign_authorization_grant, sign_bundle, sign_revocations
 
 
 PASSPHRASE_ENV = "SLB_AUTHORITY_KEY_PASSPHRASE"
 
 
+# Read and validate the password used to protect authority private keys.
 def _passphrase(*, confirm: bool = False) -> bytes:
     value = os.environ.get(PASSPHRASE_ENV)
     if value is None:
@@ -39,7 +44,7 @@ def _passphrase(*, confirm: bool = False) -> bytes:
             if value != repeated:
                 raise AuthorityError("Passphrases do not match.")
     if len(value.encode("utf-8")) < 12:
-        raise AuthorityError(f"{PASSPHRASE_ENV} must contain at least 12 characters.")
+        raise AuthorityError("Passphrase must contain at least 12 characters.")
     return value.encode("utf-8")
 
 
@@ -50,6 +55,7 @@ def _load_signing_key(path: str):
         raise AuthorityError(f"Cannot read signing key '{path}': {exc}") from exc
 
 
+# Keep JSON output deterministic so signed payloads are easy to inspect and compare.
 def _write_json(path: str, value: Any) -> None:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -66,6 +72,13 @@ def _read_json(path: str) -> Any:
         raise AuthorityError(f"Cannot read JSON file '{path}': {exc}") from exc
 
 
+def _read_certificate(path: str, label: str) -> x509.Certificate:
+    try:
+        return x509.load_pem_x509_certificate(Path(path).read_bytes())
+    except (OSError, ValueError) as exc:
+        raise AuthorityError(f"Cannot load {label} certificate '{path}': {exc}") from exc
+
+
 def _date(value: str | None, name: str) -> datetime | None:
     if value is None:
         return None
@@ -78,11 +91,13 @@ def _date(value: str | None, name: str) -> datetime | None:
     return result
 
 
+# Add common key arguments to commands that create signed objects.
 def _add_signing_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--key", required=True, help="Encrypted ECDSA P-256 private key.")
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    # Define the Authority's certificate, signing and provisioning commands.
     parser = argparse.ArgumentParser(prog="python -m authority.cli")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -99,6 +114,14 @@ def _build_parser() -> argparse.ArgumentParser:
     issue.add_argument("--role", action="append", choices=sorted(KNOWN_ROLES), default=[])
     issue.add_argument("--validity-days", type=int, default=365)
     issue.add_argument("--out-dir", required=True)
+
+    validate = commands.add_parser(
+        "validate-cert", help="Validate a directly-issued certificate and its profile."
+    )
+    validate.add_argument("--ca-cert", required=True)
+    validate.add_argument("--cert", required=True)
+    validate.add_argument("--profile", choices=sorted(CERTIFICATE_PROFILES), required=True)
+    validate.add_argument("--identity")
 
     grant = commands.add_parser("sign-grant", help="Create and sign an authorization grant.")
     _add_signing_args(grant)
@@ -122,10 +145,68 @@ def _build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--issuer-id", default="policy-authority")
     bundle.add_argument("--expires-at")
     bundle.add_argument("--out", required=True)
+
+    revocations = commands.add_parser(
+        "sign-revocations", help="Create and sign a validated revocation bundle."
+    )
+    _add_signing_args(revocations)
+    revocations.add_argument("--version", type=int, required=True)
+    revocations.add_argument("--issuer-id", default="policy-authority")
+    revocations.add_argument(
+        "--identity-id",
+        "--user-id",
+        "--device-id",
+        dest="revoked_id",
+        action="append",
+        default=[],
+        help="User or device 128-bit ID to revoke (repeatable).",
+    )
+    revocations.add_argument("--cert-fingerprint", action="append", default=[])
+    revocations.add_argument("--cert-serial", action="append", default=[])
+    revocations.add_argument("--grant-id", action="append", default=[])
+    revocations.add_argument("--expires-at")
+    revocations.add_argument("--out", required=True)
+
+    user = commands.add_parser(
+        "provision-user", help="Issue a user certificate, encrypted key and signed grant."
+    )
+    user.add_argument("--ca-cert", required=True)
+    user.add_argument("--ca-key", required=True)
+    user.add_argument("--authority-cert", required=True)
+    user.add_argument("--authority-key", required=True)
+    user.add_argument("--user-id", help="Optional 128-bit hex ID; generated if omitted.")
+    user.add_argument("--role", action="append", choices=sorted(KNOWN_ROLES), required=True)
+    user.add_argument("--grant-role", choices=sorted(KNOWN_ROLES), required=True)
+    user.add_argument("--device-type", action="append", default=[])
+    user.add_argument("--device-id", action="append", default=[])
+    user.add_argument("--action", action="append", required=True)
+    user.add_argument("--policy-version", type=int, default=1)
+    user.add_argument("--validity-days", type=int, default=365)
+    user.add_argument("--out-dir", required=True)
+
+    device = commands.add_parser(
+        "provision-device", help="Issue a device identity and produce a device config package."
+    )
+    device.add_argument("--ca-cert", required=True)
+    device.add_argument("--ca-key", required=True)
+    device.add_argument("--authority-cert", required=True)
+    device.add_argument("--authority-key", required=True)
+    device.add_argument("--policy", required=True, help="Signed initial policy JSON.")
+    device.add_argument("--revocation", help="Optional signed initial revocation JSON.")
+    device.add_argument("--device-id", help="Optional 128-bit hex ID; generated if omitted.")
+    device.add_argument("--name", required=True)
+    device.add_argument("--device-type", choices=(
+        "storage-cabinet", "environmental-sensor", "equipment-controller",
+    ), required=True)
+    device.add_argument("--zone", default="lab-1")
+    device.add_argument("--adapter")
+    device.add_argument("--validity-days", type=int, default=365)
+    device.add_argument("--out-dir", required=True)
     return parser
 
 
 def _run(args: argparse.Namespace) -> None:
+    # Create the root CA and store its key encrypted and without overwriting.
     if args.command == "create-ca":
         key, cert = create_ca(args.common_name, validity_days=args.validity_days)
         out = Path(args.out_dir)
@@ -138,11 +219,12 @@ def _run(args: argparse.Namespace) -> None:
         return
 
     if args.command == "issue-cert":
+        # Load the CA material, issue the requested profile and verify it before saving.
         try:
-            ca_cert = x509.load_pem_x509_certificate(Path(args.ca_cert).read_bytes())
-            ca_key = load_private_key_pem(
-                Path(args.ca_key).read_bytes(), password=_passphrase()
-            )
+            ca_cert = _read_certificate(args.ca_cert, "CA")
+            ca_key = load_encrypted_private_key(args.ca_key, _passphrase())
+        except AuthorityError:
+            raise
         except (OSError, ValueError, TypeError) as exc:
             raise AuthorityError(f"Cannot load CA material: {exc}") from exc
         key, cert = issue_certificate(
@@ -165,18 +247,27 @@ def _run(args: argparse.Namespace) -> None:
         print(f"Issued {args.profile} certificate at {out / 'certificate.crt'}")
         return
 
-    signing_key = _load_signing_key(args.key)
+    if args.command == "validate-cert":
+        ca_cert = _read_certificate(args.ca_cert, "CA")
+        cert = _read_certificate(args.cert, "issued")
+        validate_certificate(
+            cert, ca_cert, args.profile, identity=args.identity
+        )
+        print(
+            f"Certificate valid: profile={args.profile} "
+            f"serial={cert.serial_number:x} "
+            f"sha256={cert.fingerprint(hashes.SHA256()).hex()}"
+        )
+        return
+
     if args.command == "sign-grant":
+        # Validate the grant inputs and sign permissions for one certified user.
+        signing_key = _load_signing_key(args.key)
         context = _read_json(args.context_json) if args.context_json else None
         if context is not None and not isinstance(context, dict):
             raise AuthorityError("context-json must contain a JSON object.")
-        try:
-            subject_cert = x509.load_pem_x509_certificate(
-                Path(args.subject_cert).read_bytes()
-            )
-            trust_anchor = x509.load_pem_x509_certificate(Path(args.ca_cert).read_bytes())
-        except (OSError, ValueError) as exc:
-            raise AuthorityError(f"Cannot load user or CA certificate: {exc}") from exc
+        subject_cert = _read_certificate(args.subject_cert, "user")
+        trust_anchor = _read_certificate(args.ca_cert, "CA")
         data = sign_authorization_grant(
             signing_key,
             subject_certificate=subject_cert,
@@ -194,11 +285,73 @@ def _run(args: argparse.Namespace) -> None:
         print(f"Signed grant written to {args.out}")
         return
 
+    if args.command == "sign-revocations":
+        # Publish revoked identities and credentials in a signed bundle.
+        data = sign_revocations(
+            _load_signing_key(args.key),
+            version=args.version,
+            revoked_ids=args.revoked_id,
+            revoked_cert_fingerprints=args.cert_fingerprint,
+            revoked_cert_serials=args.cert_serial,
+            revoked_grant_ids=args.grant_id,
+            issuer_id=args.issuer_id,
+            expires_at=_date(args.expires_at, "expires-at"),
+        )
+        _write_json(args.out, data)
+        print(f"Signed revocation bundle written to {args.out}")
+        return
+
+    if args.command in {"provision-user", "provision-device"}:
+        # Provisioning needs both the issuing CA and the policy-authority signer.
+        ca_cert = _read_certificate(args.ca_cert, "CA")
+        authority_cert = _read_certificate(args.authority_cert, "policy authority")
+        ca_key = load_encrypted_private_key(args.ca_key, _passphrase())
+        authority_key = load_encrypted_private_key(args.authority_key, _passphrase())
+        output_passphrase = _passphrase(confirm=True)
+        if args.command == "provision-user":
+            result = provision_user(
+                ca_cert=ca_cert,
+                ca_key=ca_key,
+                authority_cert=authority_cert,
+                authority_key=authority_key,
+                roles=args.role,
+                grant_role=args.grant_role,
+                actions=args.action,
+                device_types=args.device_type,
+                device_ids=args.device_id,
+                policy_version=args.policy_version,
+                output_dir=args.out_dir,
+                user_id=args.user_id,
+                validity_days=args.validity_days,
+                key_passphrase=output_passphrase,
+            )
+            print(f"Provisioned user {result['user_id']} at {args.out_dir}")
+        else:
+            result = provision_device(
+                ca_cert=ca_cert,
+                ca_key=ca_key,
+                authority_cert=authority_cert,
+                authority_key=authority_key,
+                policy_path=args.policy,
+                revocation_path=args.revocation,
+                device_type=args.device_type,
+                name=args.name,
+                zone=args.zone,
+                output_dir=args.out_dir,
+                device_id=args.device_id,
+                validity_days=args.validity_days,
+                adapter=args.adapter,
+                key_passphrase=output_passphrase,
+            )
+            print(f"Provisioned device {result['device_id']} at {args.out_dir}")
+        return
+
+    # The remaining command signs a policy or revocation payload from a JSON file.
     payload = _read_json(args.payload)
     if not isinstance(payload, dict):
         raise AuthorityError("Bundle payload file must contain a JSON object.")
     data = sign_bundle(
-        signing_key,
+        _load_signing_key(args.key),
         bundle_type=args.type,
         version=args.version,
         payload=payload,
