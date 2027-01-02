@@ -1,0 +1,95 @@
+Machine A (device, Linux, BlueZ, adapter hci0), log of python -m device.main run during the
+two-machine attack run from machine B (Windows, bleak): run_attack.py --remote ... --max-fragment 180
+
+Device log
+2027-01-02 13:51:44,197 INFO securelabble.device.ble: Advertising 'SLB1-CAB-16ff0c41' with service 9b1f0001-4a7e-4c92-b5f1-202600000000 on hci0
+2027-01-02 14:21:33,913 INFO securelabble.device: Session 956e0598187aa33356773fbb9d13739b established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=4a0471f072b6e818, grants=1)
+2027-01-02 14:21:34,031 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:34,092 INFO securelabble.device: Request status by 9ad442c1.. (lab-operator): allowed [OK]
+2027-01-02 14:21:34,182 INFO securelabble.device: Session 956e0598187aa33356773fbb9d13739b closed (PEER_CLOSED).
+2027-01-02 14:21:36,039 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:38,046 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:38,143 INFO securelabble.device: Session 4c7510a8fbb92e1821583d364f36a27c established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=dd6d9ac8af67b081, grants=1)
+2027-01-02 14:21:38,322 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (lab-operator): denied [GRANT_ACTION_NOT_COVERED]
+2027-01-02 14:21:38,412 INFO securelabble.device: Session 4c7510a8fbb92e1821583d364f36a27c closed (PEER_CLOSED).
+2027-01-02 14:21:40,053 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:42,060 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:42,463 INFO securelabble.device: Session c559e4060d3e8d8a49608d250286085e established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=35d9481e2d5afae0, grants=1)
+2027-01-02 14:21:42,644 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (None): denied [GRANT_SIGNATURE_INVALID]
+2027-01-02 14:21:42,732 INFO securelabble.device: Session c559e4060d3e8d8a49608d250286085e closed (PEER_CLOSED).
+2027-01-02 14:21:44,070 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:46,077 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:46,738 INFO securelabble.device: Session 5bb0807ceb104ff5d0fee7d581df14c7 established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=031383f609ed6ec4, grants=1)
+2027-01-02 14:21:46,917 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (technician): denied [GRANT_SUBJECT_MISMATCH]
+2027-01-02 14:21:47,008 INFO securelabble.device: Session 5bb0807ceb104ff5d0fee7d581df14c7 closed (PEER_CLOSED).
+2027-01-02 14:21:48,085 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:50,091 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:50,968 INFO securelabble.device: Session 5f4f3089a66d9c26d981589d606fcf4b established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=2636efa68ba1a663, grants=1)
+2027-01-02 14:21:51,147 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (None): denied [GRANT_NOT_PRESENTED]
+2027-01-02 14:21:51,237 INFO securelabble.device: Session 5f4f3089a66d9c26d981589d606fcf4b closed (PEER_CLOSED).
+2027-01-02 14:21:52,099 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:54,108 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:21:55,287 INFO securelabble.device: Session 26b9057b38bb6d9a03aa5838c46df18b established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=8580a5f92e9180ca, grants=1)
+2027-01-02 14:21:55,559 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (lab-operator): denied [GRANT_ACTION_NOT_COVERED]
+2027-01-02 14:21:55,646 INFO securelabble.device: Session 26b9057b38bb6d9a03aa5838c46df18b closed (PEER_CLOSED).
+2027-01-02 14:21:56,117 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:21:59,743 INFO securelabble.device: Session 789ec8fcefd6d8e63c93014031ace584 established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=699f33cf5968b1fd, grants=1)
+2027-01-02 14:21:59,922 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (technician): denied [ROLE_NOT_CERTIFIED]
+2027-01-02 14:22:00,057 INFO securelabble.device: Session 789ec8fcefd6d8e63c93014031ace584 closed (PEER_CLOSED).
+2027-01-02 14:22:00,133 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:22:02,143 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:22:04,108 INFO securelabble.device: Session 1b737209e8870a182a70718f1ec23d15 established with 9ad442c192bcc911e1c21c04a2e89145 (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=55d91f21fab512d5, grants=1)
+2027-01-02 14:22:04,152 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:22:04,288 INFO securelabble.device: Request maintenance-mode by 9ad442c1.. (lab-operator): denied [POLICY_DENY]
+2027-01-02 14:22:04,377 INFO securelabble.device: Session 1b737209e8870a182a70718f1ec23d15 closed (PEER_CLOSED).
+2027-01-02 14:22:06,161 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:22:08,169 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:22:08,384 INFO securelabble.device: Session f06980ad0bdda205b63023e4d3f75cdc established with d1c6b7f9a52630f5d3de8c457c820c8d (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=7a80d9a8e3bbe8ec, grants=1)
+2027-01-02 14:22:08,565 INFO securelabble.device: Mode changed to maintenance.
+2027-01-02 14:22:08,565 INFO securelabble.device: Request maintenance-mode by d1c6b7f9.. (technician): allowed [OK]
+2027-01-02 14:22:08,652 INFO securelabble.device: Session f06980ad0bdda205b63023e4d3f75cdc closed (PEER_CLOSED).
+2027-01-02 14:22:10,177 INFO securelabble.device.ble: BLE central disconnected.
+2027-01-02 14:22:12,184 INFO securelabble.device.ble: BLE central connected.
+2027-01-02 14:22:12,613 INFO securelabble.device: Session 7759e88cb2aaf1c2ceaaeceb594e9179 established with d1c6b7f9a52630f5d3de8c457c820c8d (suite=ECDHE-P256_ECDSA-P256_AES-128-GCM_HKDF-SHA256, key_fp=f8759f81e3d17f10, grants=1)
+2027-01-02 14:22:12,795 INFO securelabble.device: Mode changed to normal.
+2027-01-02 14:22:12,795 INFO securelabble.device: Request maintenance-mode by d1c6b7f9.. (technician): allowed [OK]
+2027-01-02 14:22:12,882 INFO securelabble.device: Session 7759e88cb2aaf1c2ceaaeceb594e9179 closed (PEER_CLOSED).
+2027-01-02 14:22:14,192 INFO securelabble.device.ble: BLE central disconnected.
+
+Device status panel after the run
+==============================================================================
+ SecureLabBLE Protected Device — Lab-Device (storage-cabinet)
+==============================================================================
+  Device ID               16ff0c41342abbc687ae55b7cece13be
+  Cert SHA-256            2ca608424cd5270ecb09cb05f270ee595cd53b5b2df651f935d550e800ba9d4b
+  Zone                    lab-1
+  Mode                    NORMAL
+  Policy version          1
+  Revocation version      0
+  Session protocol        configured
+
+ Active session
+  (none)
+
+ Counters
+  Handshakes ok/failed    10 / 0
+  Records in/out/rejected 10 / 10 / 0
+  Replays rejected        0
+  Integrity failures      0
+  Requests A/D/F          3 / 7 / 0
+  Bundles acc/rej         0 / 0
+  Framing errors          0
+  Sessions closed         {'PEER_CLOSED': 10}
+
+ Recent authorization decisions
+  2027-01-02T14:21:34+00:00  9ad442c1…  lab-operator  status                allowed  OK
+  2027-01-02T14:21:38+00:00  9ad442c1…  lab-operator  maintenance-mode      denied   GRANT_ACTION_NOT_COVERED
+  2027-01-02T14:21:42+00:00  9ad442c1…  -             maintenance-mode      denied   GRANT_SIGNATURE_INVALID
+  2027-01-02T14:21:46+00:00  9ad442c1…  technician    maintenance-mode      denied   GRANT_SUBJECT_MISMATCH
+  2027-01-02T14:21:51+00:00  9ad442c1…  -             maintenance-mode      denied   GRANT_NOT_PRESENTED
+  2027-01-02T14:21:55+00:00  9ad442c1…  lab-operator  maintenance-mode      denied   GRANT_ACTION_NOT_COVERED
+  2027-01-02T14:21:59+00:00  9ad442c1…  technician    maintenance-mode      denied   ROLE_NOT_CERTIFIED
+  2027-01-02T14:22:04+00:00  9ad442c1…  lab-operator  maintenance-mode      denied   POLICY_DENY
+  2027-01-02T14:22:08+00:00  d1c6b7f9…  technician    maintenance-mode      allowed  OK
+  2027-01-02T14:22:12+00:00  d1c6b7f9…  technician    maintenance-mode      allowed  OK
+==============================================================================

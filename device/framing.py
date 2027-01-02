@@ -102,7 +102,7 @@ class Reassembler:
 
     def reset(self) -> None:
         if self._partial is not None:
-            # best-effort (cant guarantee there arent any more copieskkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkiiiiiiikkkkkkkkkkkkkkkkkkkkkkkkkk,) wipe of partially received data
+            # best-effort wipe of partially received data (python cannot guarantee there are no other copies)
             self._partial.buf[:] = b"\x00" * len(self._partial.buf)
         self._partial = None
 

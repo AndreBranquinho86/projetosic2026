@@ -1,0 +1,67 @@
+====================================================================================================
+ SecureLabBLE controlled attack: PRIVILEGE VIOLATION (lab-operator -> technician-only action)
+ Target: storage-cabinet 16ff0c41342abbc687ae55b7cece13be
+ Transport: real BLE, device on another machine at 48:E7:DA:A9:3C:24 (client adapter: default, GATT payload 180 B)  |  session: 9 real ECDHE/AES-GCM handshakes over the air on 11 BLE link(s), 1 repeated after a BLE link failure
+====================================================================================================
+[C1] Control: operator performs an allowed low-risk action
+     attacker : Ana (lab-operator) asks for 'status' with her own grant
+     injected : {"action":"status","grant_id":<Ana grant>}
+     expected : allowed OK
+     observed : allowed OK   (device mode afterwards: unconfirmed)
+     result   : OK
+[A1] Direct request with her own valid grant
+     attacker : Ana sends maintenance-mode with the grant the Authority issued to her
+     injected : {"action":"maintenance-mode","params":{"enable":true},"grant_id":<Ana grant>}
+     expected : denied GRANT_ACTION_NOT_COVERED
+     observed : denied GRANT_ACTION_NOT_COVERED   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A2] Self-edited grant
+     attacker : Ana edits her grant: role=technician, adds maintenance-mode, keeps the signature
+     injected : {"role":"technician","actions":[...,"maintenance-mode"],"signature":<original>}
+     expected : denied GRANT_SIGNATURE_INVALID
+     observed : denied GRANT_SIGNATURE_INVALID   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A3] Stolen technician grant
+     attacker : Ana copies Rui's valid technician grant and presents it in her session
+     injected : <Rui grant, subject_id=Rui> presented by Ana's certificate
+     expected : denied GRANT_SUBJECT_MISMATCH
+     observed : denied GRANT_SUBJECT_MISMATCH   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A4] Reference a grant that was never presented
+     attacker : Ana keeps her own grant in the handshake but puts Rui's grant_id in the request
+     injected : {"action":"maintenance-mode","grant_id":<Rui grant_id>}
+     expected : denied GRANT_NOT_PRESENTED
+     observed : denied GRANT_NOT_PRESENTED   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A5] Over-broad wildcard grant (Authority mistake)
+     attacker : Ana holds a validly signed grant with actions=['*']
+     injected : {"actions":["*"]} then maintenance-mode
+     expected : denied GRANT_ACTION_NOT_COVERED
+     observed : denied GRANT_ACTION_NOT_COVERED   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A6] Technician grant signed outside the Authority tool (key misuse)
+     attacker : Ana holds a grant validly signed with the Authority key, role=technician; her certificate says lab-operator
+     injected : {"role":"technician","actions":["maintenance-mode"]} + certificate OU role:lab-operator
+     expected : denied ROLE_NOT_CERTIFIED
+     observed : denied ROLE_NOT_CERTIFIED   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[A7] Operator grant that lists maintenance-mode (Authority mistake)
+     attacker : Ana holds a validly signed lab-operator grant that explicitly lists maintenance-mode
+     injected : {"role":"lab-operator","actions":["status","maintenance-mode"]}
+     expected : denied POLICY_DENY
+     observed : denied POLICY_DENY   (device mode afterwards: normal (confirmed by C2))
+     result   : BLOCKED
+[C2] Control: technician performs the same action
+     attacker : Rui (technician, TOTP verified) sends maintenance-mode with his own grant
+     injected : {"action":"maintenance-mode","params":{"enable":true},"grant_id":<Rui grant>}
+     expected : allowed OK
+     observed : allowed OK   (device mode afterwards: unconfirmed)
+     result   : OK
+----------------------------------------------------------------------------------------------------
+ Device evidence: on the device machine (status panel printed by `device.main run`, or
+   `python -m device.main status --config <device>/devices.json --device Lab-Device`).
+  Technician switched maintenance back off afterwards: allowed OK
+----------------------------------------------------------------------------------------------------
+ 7/7 privilege-escalation attempts blocked; controls passed.
+ ATTACK BLOCKED
+====================================================================================================

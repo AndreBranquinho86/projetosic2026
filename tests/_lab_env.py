@@ -148,34 +148,112 @@ class LabUser:
         )
 
 
-class AdapterBleakTransport(BleakTransport):
-    """`client.ble_client.BleakTransport` pinned to one local adapter.
+ATT_MAX_VALUE = 512  # largest attribute value a GATT write may carry (Bluetooth Core, ATT)
+
+
+class LabBleakTransport(BleakTransport):
+    """`client.ble_client.BleakTransport` with a cap on the fragment size.
+
+    The client sizes fragments as MTU - 3. Windows reports MTUs up to 527, so fragments would
+    exceed 512 bytes and BlueZ rejects the write with "Invalid Attribute Value Length".
+    A smaller cap keeps every write inside one ATT packet when the reported MTU is not the one
+    the link really uses.
+
+    Each link is opened with the device object found by the scan, so no new scan runs before
+    every connection (Windows stops finding the device after a few quick reconnections).
+    With keep_link the BLE connection stays open when the client disconnects, so the next
+    secure session (a full new handshake) runs over the same link. close_link() ends it.
+    """
+
+    def __init__(self, max_fragment: int = ATT_MAX_VALUE, keep_link: bool = False) -> None:
+        super().__init__()
+        self.max_fragment = min(max_fragment, ATT_MAX_VALUE)
+        self.keep_link = keep_link
+        self.links_opened = 0
+        self._link_address: str | None = None
+        self._seen: dict[str, Any] = {}  # address -> bleak BLEDevice from the last scan
+
+    async def scan(self, service_uuid: str, timeout: float) -> list[DiscoveredDevice]:
+        from bleak import BleakScanner
+
+        found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+        return self._matching(found, service_uuid)
+
+    def _matching(self, found: dict[str, Any], service_uuid: str) -> list[DiscoveredDevice]:
+        out = []
+        for addr, (dev, adv) in found.items():
+            uuids = tuple(u.lower() for u in adv.service_uuids or [])
+            if service_uuid.lower() in uuids:
+                self._seen[str(addr)] = dev
+                out.append(DiscoveredDevice(address=str(addr), name=dev.name or adv.local_name or "",
+                                            rssi=adv.rssi, service_uuids=uuids))
+        return out
+
+    def _link_up(self) -> bool:
+        return self._client is not None and bool(getattr(self._client, "is_connected", False))
+
+    async def connect(self, address: str) -> None:
+        if self.keep_link and self._link_address == address and self._link_up():
+            return
+        if self._client is not None:  # a link that dropped: release it before opening a new one
+            await self.close_link()
+        try:
+            await self._open_link(address)
+        except Exception:
+            # the device object from the scan may be stale (bluez drops unseen devices):
+            # the next attempt looks the device up again by address
+            self._seen.pop(address, None)
+            self._client = None
+            raise
+        self._link_address = address
+        self.links_opened += 1
+
+    async def _open_link(self, address: str) -> None:
+        from bleak import BleakClient
+
+        self._client = BleakClient(self._seen.get(address, address))
+        await self._client.connect()
+
+    async def disconnect(self) -> None:
+        if self.keep_link and self._link_up():
+            return
+        await self.close_link()
+
+    async def close_link(self) -> None:
+        self._link_address = None
+        try:
+            await super().disconnect()
+        finally:
+            self._client = None
+
+    async def get_mtu_payload_size(self) -> int:
+        return min(await super().get_mtu_payload_size(), self.max_fragment)
+
+
+class AdapterBleakTransport(LabBleakTransport):
+    """`LabBleakTransport` pinned to one local adapter.
 
     The client's transport always uses the system's default adapter; on a machine with two
     adapters the lab needs the client on the one the device is *not* advertising from.
     """
 
-    def __init__(self, adapter: str) -> None:
-        super().__init__()
+    def __init__(self, adapter: str, max_fragment: int = ATT_MAX_VALUE, keep_link: bool = False) -> None:
+        super().__init__(max_fragment, keep_link)
         self.adapter = adapter
 
     async def scan(self, service_uuid: str, timeout: float) -> list[DiscoveredDevice]:
         from bleak import BleakScanner
 
         found = await BleakScanner.discover(timeout=timeout, return_adv=True, bluez={"adapter": self.adapter})
-        return [
-            DiscoveredDevice(address=str(addr), name=dev.name or adv.local_name or "", rssi=adv.rssi,
-                             service_uuids=tuple(u.lower() for u in adv.service_uuids or []))
-            for addr, (dev, adv) in found.items()
-            if service_uuid.lower() in (u.lower() for u in adv.service_uuids or [])
-        ]
+        return self._matching(found, service_uuid)
 
-    async def connect(self, address: str) -> None:
+    async def _open_link(self, address: str) -> None:
         from bleak import BleakClient, BleakScanner
 
-        # look the device up on this adapter first: an address string alone would be resolved
+        # use the device seen on this adapter: an address string alone would be resolved
         # on the default adapter
-        device = await BleakScanner.find_device_by_address(address, timeout=10.0, bluez={"adapter": self.adapter})
+        device = self._seen.get(address) or await BleakScanner.find_device_by_address(
+            address, timeout=10.0, bluez={"adapter": self.adapter})
         if device is None:
             raise BleClientError(f"Device {address} not found on {self.adapter}.", "BLE_DEVICE_NOT_FOUND")
         self._client = BleakClient(device, bluez={"adapter": self.adapter})
@@ -314,7 +392,8 @@ class RemoteLab(_LabUsers):
     """The device runs on another machine and is reached over real BLE from this one."""
 
     def __init__(self, setup_dir: Path, *, client_adapter: str | None = None, transport: Any = None,
-                 reconnect_delay_s: float = 1.0) -> None:
+                 reconnect_delay_s: float = 1.0, max_fragment: int = ATT_MAX_VALUE,
+                 keep_link: bool = False) -> None:
         attacker = Path(setup_dir) / "attacker"
         info = json.loads((attacker / SETUP_FILE).read_text())
         self.authority = LabAuthority.load(attacker)
@@ -328,10 +407,13 @@ class RemoteLab(_LabUsers):
         self.reconnect_delay_s = reconnect_delay_s
         self.restore_with: tuple[LabUser, dict[str, Any]] | None = None  # technician used to undo C2
         self.restored = "not attempted"
+        self.connect_attempts = 3
+        self.link_retries = 0  # handshakes repeated because the BLE link failed
         if transport is not None:  # tests only: an in-memory stand-in for the radio
             self.transport = transport
         else:
-            self.transport = AdapterBleakTransport(client_adapter) if client_adapter else BleakTransport()
+            self.transport = (AdapterBleakTransport(client_adapter, max_fragment, keep_link) if client_adapter
+                              else LabBleakTransport(max_fragment, keep_link))
 
     async def start(self, *, scan_timeout: float = 5.0, attempts: int = 6) -> None:
         """Scan until the device from this setup is advertising."""
@@ -347,7 +429,26 @@ class RemoteLab(_LabUsers):
         )
 
     async def connect(self, user: LabUser, grant: dict[str, Any]) -> SecureLabBleClient:
-        await asyncio.sleep(self.reconnect_delay_s)  # let the previous BLE link fully close
-        client = await super().connect(user, grant)
-        self.mtu_payload = await self.transport.get_mtu_payload_size()
-        return client
+        """Connect and run the handshake, retrying when the radio link fails.
+
+        A retry only happens when no session exists yet, so no request has reached the device
+        and no authorization decision can be repeated or hidden. Retries are counted in the report.
+        """
+        for attempt in range(1, self.connect_attempts + 1):
+            if not getattr(self.transport, "keep_link", False) or attempt > 1:
+                await asyncio.sleep(self.reconnect_delay_s)  # let the previous BLE link fully close
+            try:
+                client = await super().connect(user, grant)
+            except Exception:
+                if attempt == self.connect_attempts:
+                    raise
+                self.link_retries += 1
+                continue
+            self.mtu_payload = await self.transport.get_mtu_payload_size()
+            return client
+        raise AssertionError("unreachable")
+
+    async def close(self) -> None:
+        """End the BLE link kept open between sessions."""
+        if hasattr(self.transport, "close_link"):
+            await self.transport.close_link()
