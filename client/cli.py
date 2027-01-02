@@ -4,7 +4,7 @@ Displays:
 - Authenticated local user and active role
 - Discovered BLE devices and public status (noting RSSI is informational only)
 - Certificate and authorization-grant status
-- Session state and selected cryptographic suite
+- Session state, selected cryptographic suite, and non-secret key fingerprint (§23.5)
 - Allowed (advisory UI) operations for the selected device
 - Operation result and denial reason code
 - Explicit logout and session termination
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
 from .auth import AuthenticationError, LocalAuthenticator
 from .ble_client import BleClientError, SecureLabBleClient
@@ -33,6 +34,73 @@ from .models import (
     Role,
 )
 from .user_store import UserStore, UserStoreError
+
+
+def _load_revocation_sets(
+    revocation_bundle_path: str | Path | None,
+    authority_cert_path: str | Path | None,
+) -> tuple[set[str], set[str], set[str]]:
+    """Verify (when authority cert is provided) and extract revocation identifiers."""
+    if not revocation_bundle_path:
+        return set(), set(), set()
+    if not authority_cert_path:
+        raise ValueError(
+            "Revocation bundle requires --authority-cert to verify signature (fail-closed)."
+        )
+    from gateway.models import SignedBundle
+    from gateway.verifier import load_public_key_from_cert_or_pem, verify_signed_bundle
+
+    bundle_data = json.loads(Path(revocation_bundle_path).read_text(encoding="utf-8"))
+    bundle = SignedBundle.from_dict(bundle_data)
+    authority_key = load_public_key_from_cert_or_pem(authority_cert_path)
+    verify_signed_bundle(bundle, authority_public_key=authority_key, expected_type="revocation")
+    payload = bundle.payload
+    revoked_ids = {str(v).lower() for v in payload.get("revoked_ids", [])}
+    revoked_fps = {str(v).lower() for v in payload.get("revoked_cert_fingerprints", [])}
+    revoked_serials = {str(v).lower().lstrip("0") or "0" for v in payload.get("revoked_cert_serials", [])}
+    return revoked_ids, revoked_fps, revoked_serials
+
+
+def build_session_adapter(
+    *,
+    cert_path: str | Path,
+    ca_cert_path: str | Path,
+    authority_cert_path: str | Path | None = None,
+    revocation_bundle_path: str | Path | None = None,
+    expected_device_id: str | None = None,
+):
+    """Build a real `common.handshake.SecureSessionAdapterImpl` backed by `authority.pki`.
+
+    Fail-closed: validates certificate chain, validity, EKU, identity binding, optional
+    expected device ID, and optional signed revocation bundle before accepting any peer.
+    """
+    from authority.pki import certificate_identity, validate_certificate
+    from common.handshake import SecureSessionAdapterImpl
+
+    client_cert_pem = Path(cert_path).read_bytes()
+    ca_cert = x509.load_pem_x509_certificate(Path(ca_cert_path).read_bytes())
+    revoked_ids, revoked_fps, revoked_serials = _load_revocation_sets(
+        revocation_bundle_path, authority_cert_path
+    )
+    pinned_device_id = expected_device_id.strip().lower() if expected_device_id else None
+
+    def trust_peer(cert: x509.Certificate, role: str) -> str:
+        validate_certificate(cert, ca_cert, profile=role)
+        identity = certificate_identity(cert)
+        fp = cert.fingerprint(hashes.SHA256()).hex().lower()
+        serial = f"{cert.serial_number:x}".lower().lstrip("0") or "0"
+        if identity in revoked_ids or fp in revoked_fps or serial in revoked_serials:
+            raise ValueError(f"Certificate for '{identity}' has been revoked.")
+        if role == "device" and pinned_device_id and identity != pinned_device_id:
+            raise ValueError(
+                f"Device identity mismatch: expected '{pinned_device_id}', got '{identity}'."
+            )
+        return identity
+
+    return SecureSessionAdapterImpl(
+        certificate_pem=client_cert_pem,
+        trust_peer=trust_peer,
+    )
 
 
 def inspect_certificate_status(cert_path: str | None) -> str:
@@ -120,7 +188,8 @@ def render_status_panel(
     info = ble_client.session_info
     lines.append(
         f"BLE session    : state={info.state} suite={info.cipher_suite or 'none'} "
-        f"proto={info.protocol_version or 'none'} peer={info.peer_device_id or info.peer_address or 'none'}"
+        f"proto={info.protocol_version or 'none'} peer={info.peer_device_id or info.peer_address or 'none'} "
+        f"key_fp={info.key_fingerprint or 'none'}"
     )
     if selected_device is not None:
         ps = selected_device.public_status
@@ -244,13 +313,25 @@ def _cmd_user_password(store: UserStore, args: argparse.Namespace) -> int:
     return 0
 
 
-def _interactive_loop(store: UserStore) -> int:
+def _interactive_loop(
+    store: UserStore,
+    *,
+    ca_cert_path: str | None = None,
+    authority_cert_path: str | None = None,
+    revocation_bundle_path: str | None = None,
+    expected_device_id: str | None = None,
+) -> int:
     auth = LocalAuthenticator(store)
     ble_client = SecureLabBleClient()
     session: AuthSession | None = None
     selected: DiscoveredDevice | None = None
 
     print("SecureLabBLE Client CLI — type 'help' for commands.")
+    if ca_cert_path:
+        print(f"Trust anchor configured: {ca_cert_path}")
+    else:
+        print("Note: --ca-cert not provided; secure 'connect' will fail closed until configured.")
+
     while True:
         print()
         print(render_status_panel(session, ble_client, selected))
@@ -334,10 +415,23 @@ def _interactive_loop(store: UserStore) -> int:
             if selected is None:
                 print("Scan and select a device first.")
                 continue
-            grant_data = None
-            if len(parts) >= 2:
+            if ca_cert_path and session.cert_path:
                 try:
-                    grant_data = json.loads(Path(parts[1]).read_text(encoding="utf-8"))
+                    ble_client.session_adapter = build_session_adapter(
+                        cert_path=session.cert_path,
+                        ca_cert_path=ca_cert_path,
+                        authority_cert_path=authority_cert_path,
+                        revocation_bundle_path=revocation_bundle_path,
+                        expected_device_id=expected_device_id,
+                    )
+                except Exception as exc:
+                    print(f"Connection FAILED [TRUST_CONFIG_ERROR]: {exc}")
+                    continue
+            grant_data = None
+            grant_path = parts[1] if len(parts) >= 2 else (session.grant_paths[0] if session.grant_paths else None)
+            if grant_path:
+                try:
+                    grant_data = json.loads(Path(grant_path).read_text(encoding="utf-8"))
                 except Exception as exc:
                     print(f"Failed to load grant file: {exc}")
                     continue
@@ -347,9 +441,13 @@ def _interactive_loop(store: UserStore) -> int:
                         selected.address, session, grant_data=grant_data
                     )
                 )
-                print(f"Secure session established (suite={info.cipher_suite}, id={info.session_id}).")
-            except BleClientError as exc:
-                print(f"Connection FAILED [{exc.reason_code}]: {exc}")
+                print(
+                    f"Secure session established (suite={info.cipher_suite}, "
+                    f"id={info.session_id}, key_fp={info.key_fingerprint})."
+                )
+            except Exception as exc:
+                reason = getattr(exc, "reason_code", "HANDSHAKE_FAILED")
+                print(f"Connection FAILED [{reason}]: {exc}")
         elif cmd == "op":
             if len(parts) < 4:
                 print("Usage: op <resource> <action> <grant_id> [params_json]")
@@ -405,7 +503,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("interactive", help="Start interactive client CLI (default).")
+    p_int = sub.add_parser("interactive", help="Start interactive client CLI (default).")
+    p_int.add_argument("--ca-cert", default=None, help="Root CA certificate PEM for mutual TLS-like handshake.")
+    p_int.add_argument("--authority-cert", default=None, help="Policy authority cert PEM (for verifying revocation bundle).")
+    p_int.add_argument("--revocation-bundle", default=None, help="Optional signed revocation bundle JSON.")
+    p_int.add_argument("--expected-device-id", default=None, help="Optional pinned 128-bit device ID.")
 
     u_create = sub.add_parser("user-create", help="Create a local user with 128-bit ID.")
     u_create.add_argument("username")
@@ -442,7 +544,13 @@ def main(argv: list[str] | None = None) -> int:
     store = UserStore(args.store)
 
     if args.command in (None, "interactive"):
-        return _interactive_loop(store)
+        return _interactive_loop(
+            store,
+            ca_cert_path=getattr(args, "ca_cert", None),
+            authority_cert_path=getattr(args, "authority_cert", None),
+            revocation_bundle_path=getattr(args, "revocation_bundle", None),
+            expected_device_id=getattr(args, "expected_device_id", None),
+        )
     if args.command == "user-create":
         return _cmd_user_create(store, args)
     if args.command == "user-list":

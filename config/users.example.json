@@ -1,0 +1,26 @@
+{
+  "_comment": "Non-secret example user identities and role assignments. Real user accounts, password hashes, encrypted keys, and TOTP seeds are created locally via `python -m client.cli` and stored outside the Git repository (~/.securelabble/users.json).",
+  "users": [
+    {
+      "user_id": "2c8d1f4a6b7e49d0a1b2c3d4e5f60711",
+      "username": "alice_operator",
+      "roles": ["lab-operator"],
+      "totp_required": false,
+      "notes": "Routine low-risk operations on storage-cabinet and environmental-sensor in normal mode."
+    },
+    {
+      "user_id": "9f0e1d2c3b4a567890abcdef12345622",
+      "username": "rui_technician",
+      "roles": ["technician"],
+      "totp_required": true,
+      "notes": "May enter maintenance-mode and configure sensor thresholds in maintenance mode. TOTP second factor is mandatory."
+    },
+    {
+      "user_id": "7a6b5c4d3e2f109876543210fedcba33",
+      "username": "sofia_auditor",
+      "roles": ["auditor"],
+      "totp_required": false,
+      "notes": "Read-only access to status and environmental sensor readings."
+    }
+  ]
+}
