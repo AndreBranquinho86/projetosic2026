@@ -32,11 +32,11 @@ Coverage mapped to §20 mandatory test categories:
 ### Attack A — Privilege Violation (§17, case 6) — **COMPLETE**
 - **Directory & Script:** `attacks/privilege_violation/run_attack.py`
 - **Automated Test:** `tests/test_attack_privilege_violation.py`
-- **Evidence:** `attacks/privilege_violation/evidence/run_mtu20.txt`
+- **Evidence:** `attacks/privilege_violation/evidence/run_mtu20.txt` (simulated radio, with the device panel); `attacks/privilege_violation/evidence/run_ble.txt` and `run_ble_device.txt` (real BLE between two machines: device on a Linux laptop with BlueZ, attacker on a Windows PC with bleak)
 - **Attacker objective & prerequisites:** Legitimate `lab-operator` (Ana) holding a valid certificate and grant attempts to enable `maintenance-mode` (reserved for `technician`), bypassing all client-side checks.
 - **Injected behaviors (A1–A7):** Direct request with own grant, edited grant keeping original signature, stolen `technician` grant, unpresented grant ID, overly broad wildcard grant (`"actions": ["*"]`), forged technician grant signed outside official Authority tooling against a `lab-operator` cert, and erroneous `lab-operator` grant including `maintenance-mode`. Controls C1 (`status` by Ana) and C2 (`maintenance-mode` by Rui with TOTP) verify legitimate functionality.
 - **Expected prevention mechanisms:** Local PDP in `device/access_control.py`: `GRANT_ACTION_NOT_COVERED`, `GRANT_SIGNATURE_INVALID`, `GRANT_SUBJECT_MISMATCH`, `GRANT_NOT_PRESENTED`, `ROLE_NOT_CERTIFIED`, `POLICY_DENY`.
-- **Observed result:** All 7 malicious attempts denied (`ATTACK BLOCKED`, exit code `0`); device remained in `normal` mode; both controls C1 and C2 succeeded.
+- **Observed result:** All 7 malicious attempts denied (`ATTACK BLOCKED`, exit code `0`); device remained in `normal` mode; both controls C1 and C2 succeeded. Same result over real BLE: 10 handshakes with no failures, 3 requests allowed and 7 denied, no integrity, replay or framing errors, maintenance switched back off at the end.
 - **Residual risk:** A compromised `technician` endpoint holding an unlocked private key could legitimately enter maintenance mode until revoked.
 
 ### Attack B — Unauthorized Client (§17, case 1) — **PENDING (Teammate)**

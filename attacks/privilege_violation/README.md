@@ -2,7 +2,8 @@
 
 **Responsável:** Membro 2 (Protected Device)
 **Script:** `run_attack.py` · **Teste automático:** `tests/test_attack_privilege_violation.py`
-**Evidência:** `evidence/run_mtu20.txt` (saída completa de uma execução, com o painel do device)
+**Evidência:** `evidence/run_mtu20.txt` (rádio simulado, com o painel do device) e `evidence/run_ble.txt` +
+`evidence/run_ble_device.txt` (BLE real entre duas máquinas)
 
 ## Como correr
 
@@ -49,6 +50,15 @@ adaptador local a outro.
   alguma tentativa tivesse ligado a manutenção, o pedido legítimo do técnico falhava com
   `INVALID_STATE`, e o resultado seria `INCONCLUSIVE`. No fim, o técnico desliga a manutenção e o device
   fica como estava. As decisões e os contadores aparecem no painel da máquina A.
+* `--max-fragment BYTES` limita cada escrita GATT (por omissão 180 B, no máximo 512 B, o limite do ATT).
+  O cliente usa MTU - 3; o Windows indica MTUs até 527 e, com fragmentos acima de 512 B, o BlueZ recusa a
+  escrita com `Invalid Attribute Value Length`. Fragmentos muito pequenos (20 B) também falham: o
+  handshake não chega completo dentro dos 10 s que o device dá para montar uma mensagem.
+* Cada tentativa abre uma ligação BLE e uma sessão nova (`--one-link` usa uma só ligação para todas;
+  `--reconnect-delay` é a pausa entre ligações, 2 s por omissão). Se a ligação falhar antes de existir
+  sessão, é repetida até 3 vezes; nenhum pedido chegou ao device, por isso nenhuma decisão é repetida
+  ou escondida, e o relatório indica quantas repetições houve.
+* A máquina B pode ser Windows (o `bleak` funciona lá; o `bless` só é preciso no device).
 * Se o device não for encontrado ou a ligação BLE falhar, o script termina com código 2 e uma mensagem
   de erro, sem declarar resultado.
 
@@ -126,6 +136,11 @@ de comunicação. O resultado é igual com MTU de 185 B (o teste automático cor
 
 * `evidence/run_mtu20.txt`: saída completa, com o painel do device no fim (decisões recentes com papel,
   ação, decisão e motivo; contadores de pedidos permitidos e negados).
+* `evidence/run_ble.txt`: execução por BLE real, com o device num portátil Linux (BlueZ, `hci0`) e o
+  atacante num PC Windows, fragmentos de 180 B. 7/7 bloqueadas, C1 e C2 aceites, manutenção desligada
+  no fim.
+* `evidence/run_ble_device.txt`: log e painel do device durante essa execução: 10 handshakes sem falhas,
+  3 pedidos permitidos e 7 negados, 0 erros de integridade, replay ou fragmentação, modo `NORMAL`.
 * `tests/test_attack_privilege_violation.py`: corre o ataque com MTU 20 e 185 e falha se alguma tentativa
   deixar de ser bloqueada. Testa também o modo em duas máquinas (pacote do device sem chaves da Authority,
   chaves com `0600`, ataque remoto 7/7, device deixado em modo normal) e que um device já em manutenção
@@ -145,7 +160,6 @@ de comunicação. O resultado é igual com MTU de 185 B (o teste automático cor
 * **Roubo da identidade de um técnico:** com a chave privada **e** o 2.º fator de um técnico, o atacante
   é, para o device, esse técnico. O TOTP é verificado no cliente (§8), não no device. Mitigação:
   revogação imediata do certificado ou do grant (o device fecha a sessão de imediato).
-* **Ambiente do teste:** a evidência guardada foi obtida com o rádio simulado. A PKI (`authority/`), o
-  protocolo (`common/`), o cliente e o device são os reais. O modo em duas máquinas (`--setup`/`--remote`)
-  repete o ataque por BLE físico; foi verificado até à descoberta do device por rádio e, com o rádio
-  simulado, do início ao fim (`test_two_machine_setup_and_remote_attack`).
+* **Ambiente do teste:** a PKI (`authority/`), o protocolo (`common/`), o cliente e o device são os reais.
+  O ataque foi executado com o rádio simulado e por BLE real entre duas máquinas (Linux e Windows), com o
+  mesmo resultado. A PKI é a do laboratório (`--setup`), não a de produção.

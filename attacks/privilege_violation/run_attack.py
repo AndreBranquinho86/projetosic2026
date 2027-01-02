@@ -38,7 +38,7 @@ for p in (ROOT, ROOT / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from _lab_env import Lab, LabUser, RemoteLab, create_two_machine_setup  # noqa: E402
+from _lab_env import ATT_MAX_VALUE, Lab, LabUser, RemoteLab, create_two_machine_setup  # noqa: E402
 from device.interface import render_status  # noqa: E402
 
 TARGET_ACTION = "maintenance-mode"
@@ -89,32 +89,38 @@ async def run(mtu: int) -> tuple[list[Step], Lab]:
     return await _scenarios(lab), lab
 
 
-async def run_remote(setup_dir: Path, client_adapter: str | None = None, *,
-                     transport=None, reconnect_delay_s: float = 1.0) -> tuple[list[Step], RemoteLab]:
+async def run_remote(setup_dir: Path, client_adapter: str | None = None, *, transport=None,
+                     reconnect_delay_s: float = 1.0, max_fragment: int = ATT_MAX_VALUE,
+                     keep_link: bool = False) -> tuple[list[Step], RemoteLab]:
     """Same scenarios against a device running on another machine, over real BLE.
 
     The public status does not reveal the device mode, so "stayed in normal mode" is proven
     by the last control: C2 switches maintenance on, which the device refuses with
     INVALID_STATE if any earlier attempt had already switched it on. Afterwards the technician
     switches it back off, so the device is left as it was found.
+
+    Every attempt opens a new BLE link and secure session; keep_link reuses one BLE link.
     """
     lab = RemoteLab(setup_dir, client_adapter=client_adapter, transport=transport,
-                    reconnect_delay_s=reconnect_delay_s)
+                    reconnect_delay_s=reconnect_delay_s, max_fragment=max_fragment, keep_link=keep_link)
     await lab.start()
-    steps = await _scenarios(lab)
-    c2 = steps[-1]
-    for s in steps:
-        if s.is_attack:
-            s.mode_after = "normal (confirmed by C2)" if c2.ok else "unconfirmed"
-    if c2.ok and lab.restore_with is not None:
-        rui, grant = lab.restore_with
-        client = await lab.connect(rui, grant)
-        try:
-            resp = await client.send_operation(resource=lab.device_type, action=TARGET_ACTION,
-                                               grant_id=grant["grant_id"], params={"enable": False})
-            lab.restored = f"{resp.decision} {resp.reason_code}"
-        finally:
-            await client.disconnect()
+    try:
+        steps = await _scenarios(lab)
+        c2 = steps[-1]
+        for s in steps:
+            if s.is_attack:
+                s.mode_after = "normal (confirmed by C2)" if c2.ok else "unconfirmed"
+        if c2.ok and lab.restore_with is not None:
+            rui, grant = lab.restore_with
+            client = await lab.connect(rui, grant)
+            try:
+                resp = await client.send_operation(resource=lab.device_type, action=TARGET_ACTION,
+                                                   grant_id=grant["grant_id"], params={"enable": False})
+                lab.restored = f"{resp.decision} {resp.reason_code}"
+            finally:
+                await client.disconnect()
+    finally:
+        await lab.close()
     return steps, lab
 
 
@@ -213,7 +219,10 @@ def report(steps: list[Step], lab: Lab | RemoteLab) -> tuple[str, bool]:
     if lab.device is None:
         transport = (f"real BLE, device on another machine at {lab.address} (client adapter: "
                      f"{lab.client_adapter or 'default'}, GATT payload {lab.mtu_payload} B)")
-        sessions = f"{len(steps)} real ECDHE/AES-GCM handshakes over the air"
+        links = getattr(lab.transport, "links_opened", None)
+        sessions = (f"{len(steps)} real ECDHE/AES-GCM handshakes over the air"
+                    + (f" on {links} BLE link(s)" if links is not None else "")
+                    + f", {lab.link_retries} repeated after a BLE link failure")
     else:
         transport = f"simulated radio, GATT fragments of {lab.mtu_payload} B"
         sessions = f"{lab.device.metrics.handshakes_ok} real ECDHE/AES-GCM handshakes"
@@ -289,6 +298,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="two machines: attack the device started from DIR/device on the other machine")
     ap.add_argument("--client-adapter", metavar="ADAPTER",
                     help="with --remote: local BLE adapter for the client (default: the system default)")
+    ap.add_argument("--max-fragment", type=int, default=180, metavar="BYTES",
+                    help="with --remote: largest GATT write the client sends (default: 180; at most 512)")
+    ap.add_argument("--one-link", action="store_true",
+                    help="with --remote: run every session over one BLE link (default: a new link each)")
+    ap.add_argument("--reconnect-delay", type=float, default=2.0, metavar="SECONDS",
+                    help="with --remote: pause before each new BLE connection (default: 2)")
     args = ap.parse_args(argv)
     if args.setup:
         info = create_two_machine_setup(args.setup, device_adapter=args.device_adapter)
@@ -296,7 +311,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.remote:
         try:
-            steps, lab = asyncio.run(run_remote(args.remote, args.client_adapter))
+            steps, lab = asyncio.run(run_remote(args.remote, args.client_adapter,
+                                                   max_fragment=args.max_fragment,
+                                                   keep_link=args.one_link,
+                                                   reconnect_delay_s=args.reconnect_delay))
         except Exception as exc:  # noqa: BLE001 - radio/setup problems: report them, no traceback
             print(f"ERROR: remote run failed before the attack could finish: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
