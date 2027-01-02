@@ -319,7 +319,8 @@ class BleakTransport:
             return DEFAULT_BLE_MTU_PAYLOAD
         mtu = getattr(self._client, "mtu_size", None)
         if isinstance(mtu, int) and mtu > 3 + FRAG_HEADER_SIZE:
-            return mtu - 3
+            # Cap at 512 bytes (max ATT attribute value length accepted by BlueZ).
+            return min(mtu - 3, 512)
         return DEFAULT_BLE_MTU_PAYLOAD
 
     async def read_char(self, char_uuid: str) -> bytes:
