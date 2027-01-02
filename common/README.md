@@ -50,19 +50,22 @@ Run from the repository root:
 pytest -q tests/test_member4_protocol.py
 ```
 
-## Known integration work
+## Integration status
 
 The device endpoint is implemented by `create_device_protocol()` against
-`device.session_interface`. The exact certificate identity/role OIDs, EKU profile,
-trust-chain distribution and revocation interfaces still require confirmation with
-Member 1. Do not use the protocol in a live deployment: this is an academic prototype
-and still requires integration testing with the final PKI and physical BLE hardware.
+`device.session_interface`. The implementation is aligned with Member 1's current
+Authority-issued certificate profile: 128-bit CN/SAN identity, `OU=role:<role>`,
+mandatory leaf constraints/key usage, exact client-auth EKU, P-256 root and direct
+root-issued leaf certificates. The client trust callback is wired to the Authority
+certificate validator. Physical BLE testing and any future intermediate-CA profile
+remain outside the current integration evidence.
 
+This is an academic prototype, not a production-ready security product.
 
 ## Device-side integration
 
 The module exports `create_device_protocol()` for `device.main` to load using
 `common.handshake:create_device_protocol`. It implements the sans-IO
 `DeviceSessionProtocol` expected by `device/session_interface.py`. See
-`docs/member4_interfaces.md` for the shared handshake contract and the still-provisional
-X.509 identity mapping.
+`docs/member4_interfaces.md` for the shared handshake contract and the integrated
+X.509 identity/role mapping.

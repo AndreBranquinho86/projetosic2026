@@ -1,0 +1,10 @@
+SecureLabBLE controlled attack: Replay Attack
+Attacker: authenticated client captures one valid AES-GCM application record.
+Injected input: exact byte-for-byte retransmission of the captured record (same session and sequence number).
+Legitimate request result: allowed OK
+Captured protected record: 251 bytes
+Records processed before replay: 1
+Records processed after replay:  1
+Replay detections:               1
+Allowed requests before/after:   1/1
+ATTACK BLOCKED

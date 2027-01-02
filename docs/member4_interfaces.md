@@ -79,21 +79,22 @@ No dispositivo:
 - `SecureSession.close()` devolve um close record (quando possível) e limpa o estado das chaves;
 - `needs_rekey()` sinaliza que deve ser iniciado um novo handshake completo.
 
-## 5. Identidade e papéis: decisão pendente com Membro 1
+## 5. Identidade, papéis e integração com a PKI do Membro 1
 
-O documento do Membro 2 indica que `subject_id` e `roles` têm de ser extraídos do certificado verificado, mas deixa o OID/EKU e a representação do papel por decidir.
+A integração com `authority/pki.py` confirmou o seguinte perfil X.509:
 
-Até essa decisão, a implementação provisória:
-- aceita `subject_id` de 32 hex em CN, UID, ou no último componente de SAN URI/DNS;
-- extrai papéis de OU (`role:technician`, `lab-operator`, etc.);
-- não confia em `roles` enviados pelo cliente no handshake.
+- Identificadores de utilizador/dispositivo: 128 bits, 32 caracteres hexadecimais minúsculos, presentes no `CN` e no SAN URI (`urn:securelabble:<profile>/<id>`). Os valores de identidade encontrados têm de resolver para um único ID consistente.
+- Roles de utilizador: atributos `OU=role:<role>`. Todos os atributos OU têm de seguir esta convenção e conter roles reconhecidas; certificados de utilizador sem roles são rejeitados.
+- Certificados `user-client`: `BasicConstraints CA=False`, `KeyUsage digitalSignature` e EKU exatamente `clientAuth`.
+- Certificados `device`: EKU exatamente `serverAuth`; o cliente valida o certificado do dispositivo através do callback `trust_peer` ligado a `authority.pki.validate_certificate()`.
+- A CA atual é uma root P-256 autoassinada, com `keyCertSign` e `path_length=0`; os certificados finais são emitidos diretamente pela root, sem intermediários.
 
-**Antes da integração final, Membro 1 deve confirmar o perfil X.509 e nós devemos substituir estas regras provisórias pelo OID/SAN/EKU acordado.**
+O lado do dispositivo em `common.handshake` foi atualizado para validar a root CA, a validade, as assinaturas da cadeia, a curva P-256, as extensões obrigatórias do certificado de cliente, o EKU exato, a identidade única e as roles OU. As roles e a identidade são sempre extraídas do certificado verificado; não são aceites como atributos declarados pelo cliente no handshake.
 
 ## 6. Limites e dependências
 
 - O cliente atual fornece um único `grant_data` por handshake; múltiplos grants exigem alteração coordenada da interface do Membro 3.
-- O cliente atual valida o certificado do dispositivo através do callback `trust_peer`; a cadeia/intermediários têm de ser disponibilizados à implementação de confiança.
-- A validação de grant e a autorização de operações continuam a ser responsabilidade local do `device/`, não do adapter criptográfico.
+- O `DeviceHello` transporta atualmente o certificado leaf do dispositivo. Isto é compatível com o perfil atual, porque a Authority emite certificados diretamente da root CA. Uma futura hierarquia com intermediários exigirá transportar/obter a cadeia completa.
+- A validação criptográfica do grant e a autorização de operações continuam a ser responsabilidade local do `device/`, não do adapter criptográfico.
 - A fragmentação BLE não é implementada em `common/message_codec.py`; os transportes existentes já tratam dessa camada.
-- A sessão deve ser considerada provisória até integração com os certificados reais e teste com o BLE físico.
+- A integração com a PKI do Membro 1 está implementada e coberta por testes; continua a ser necessário validar a operação com hardware BLE físico.

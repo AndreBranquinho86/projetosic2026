@@ -1,7 +1,7 @@
 # Member 4 — Secure Protocol Security Review
 
 **Review scope:** `common/` protocol implementation and its integration boundary.  
-**Status:** First review pass completed; final PKI-dependent checks remain pending.
+**Status:** First review pass completed; current Authority PKI profile integrated and checked. Physical BLE testing and cross-member revocation lifecycle checks remain.
 
 ## Changes made in this review
 
@@ -19,23 +19,23 @@
 8. Added regression tests for Finished HMAC separation, malformed handshake JSON,
    local identity mismatch, receive-side record limits and peer-initiated close.
 
-## Findings requiring Member 1's final PKI profile
+## PKI integration completed with Member 1
 
-- The device currently extracts client identity from provisional CN/UID/SAN
-  conventions and roles from OU text. Replace this with the exact identity and role
-  OIDs/SAN/EKU profile agreed with the Authority implementation.
-- `_verify_client_chain` currently permits absent leaf KeyUsage and EKU extensions.
-  The final Authority profile must state which extensions are mandatory; enforce
-  them strictly, as well as CA `keyCertSign`, path-length constraints and any
-  applicable critical-extension rules.
-- The client trust callback must validate the device certificate chain, identity,
-  validity, KU/EKU and revocation using Member 1's trust implementation. The current
-  DeviceHello carries the leaf certificate only, so the intermediate-chain delivery
-  mechanism must be agreed.
-- The device must fail closed if the certificate contains no recognized roles, if
-  roles cannot be parsed, or if the grant role is not certified. The current device
-  access-control component treats an empty `peer.roles` tuple as “no role restriction”;
-  this must not remain the final behavior if roles are required by the PKI profile.
+The latest Authority implementation defines the concrete profile, and the device-side
+handshake validation has been tightened to match it:
+
+- Identity is extracted from CN/SAN and must resolve to one consistent 128-bit ID.
+- Roles are read from `OU=role:<role>`; missing, malformed or unknown roles are rejected.
+- The client leaf must have `CA=False`, `digitalSignature`, and exactly the
+  `clientAuth` EKU. Missing or extra EKUs are rejected.
+- The pinned root must be a valid, currently-valid, self-signed P-256 CA with
+  `keyCertSign`; chain signatures and path-length constraints are checked.
+- The client trust callback uses Member 1's `authority.pki.validate_certificate()`
+  to validate the device certificate and profile.
+
+The current Authority issues leaves directly from a path-length-zero root, so the
+DeviceHello leaf-only certificate field is sufficient for the present profile. A
+future intermediate CA hierarchy will require a coordinated chain-delivery change.
 
 ## Integration observations
 
@@ -49,13 +49,48 @@
   response; Member 3 should ensure stale close notifications are consumed/handled
   before another operation is attempted.
 
+## Latest integration checks (2 January 2027)
+
+- Tightened server-side client-certificate validation to mirror the Authority profile.
+- Updated real-handshake fixtures to use certificates issued by `authority.pki`.
+- Added/retained interoperability coverage for Authority-issued certificates and grants.
+- Separate integration observation: `ProtectedDevice.is_certificate_revoked()` currently
+  checks certificate fingerprints and serials, while `revoked_ids` are enforced by the
+  access-control decision for each operation. This denies operations for a revoked
+  identity, but does not itself terminate an already-established session at handshake
+  lifecycle level. The DeviceManager owner should decide whether to add immediate
+  session termination for revoked IDs; this is outside the Member 4 protocol adapter.
+
 ## Test evidence
 
-- Member 4 protocol/handshake tests: **24 passed**.
-- Full available suite excluding `tests/test_client_auth.py` (the current review
-  container does not have the declared `pyotp` dependency): **172 passed**.
+- Member 4 protocol/handshake tests: **26 passed**.
+- Full available suite excluding `tests/test_client_auth.py` and
+  `tests/test_client_cli_wiring.py` (the current review container does not have the
+  declared `pyotp` dependency): **198 passed** after the PKI integration changes.
 - `python -m compileall -q common device client`: passed.
 
 The full suite must be rerun in the project virtual environment after installing
 `requirements.txt`. Passing tests do not establish production-grade security or
 replace review against the final Authority certificate profile and physical BLE.
+
+## Controlled attacks (2 January 2027)
+
+- Added an Unauthorized Client demonstration: a syntactically valid `user-client` leaf
+  certificate issued by an unrelated throw-away root is presented while client-side
+  preflight is bypassed. The device rejects the untrusted chain and installs no session.
+- Added a Replay Attack demonstration: the exact encrypted record for a successful `status`
+  request is retransmitted in the same session. The replay window rejects it before a
+  second application request is processed.
+- The replay demonstration exposed a protocol-adapter defect: `_DeviceSecureSession.unprotect()`
+  caught an unbound `RecordError` name, causing replay exceptions to be classified as internal
+  errors rather than `REPLAY_DETECTED`. The adapter now imports and catches the common
+  `SecureRecordLayer` exception explicitly; replay attempts are counted as replays and do not
+  terminate an otherwise valid session.
+- Attack regression tests: **11 passed** (including the existing privilege-violation tests).
+- Available project suite excluding the two `pyotp`-dependent test modules: **201 passed**.
+- `python -m compileall -q common attacks tests`: passed.
+
+The Unauthorized Client script uses a one-second client handshake timeout because the device
+fails closed without sending a detailed unauthenticated alert. The decisive evidence is the
+device-side failed-handshake counter and absence of an installed session, not the client timeout
+message itself.

@@ -1,44 +1,30 @@
 # Controlled Security Attacks
 
-## Purpose
+All demonstrations target only the group's own disposable SecureLabBLE test environment.
+They use the real PKI, handshake, secure records, authorization and device implementation; the
+radio is simulated in memory for deterministic, repeatable MVP evidence unless a README says
+otherwise.
 
-This directory contains controlled attack scripts and procedures used to demonstrate the security properties of SecureLabBLE.
+## Mandatory attack demonstrations
 
-All attacks must be performed exclusively against the group's own laboratory devices and accounts.
+| Attack | Objective | Expected prevention | Status |
+|---|---|---|---|
+| Unauthorized Client | Connect with a valid user certificate issued by an unrelated CA | Server-side certificate-chain validation rejects the handshake | Implemented |
+| Replay Attack | Retransmit an already accepted encrypted application record | Per-session sequence/replay window rejects the duplicate before request processing | Implemented |
+| Privilege Violation | Lab Operator attempts a Technician-only operation | Device-side PDP/PEP denies the operation | Implemented by Member 2 |
 
-## Mandatory Attack Demonstrations
+## Running
 
-The initial MVP will implement the following three attacks:
+```bash
+python attacks/unauthorized_client/run_attack.py
+python attacks/replay_attack/run_attack.py
+python attacks/privilege_violation/run_attack.py
+```
 
-1. Unauthorized Client
-   - Attempt to connect using an unknown or self-signed certificate.
-   - Verify that authentication is rejected.
+Each attack has its own README, reproducible script and evidence directory. Automated regression
+tests are in `tests/test_attack_*.py`.
 
-2. Replay Attack
-   - Reuse a previously valid protected command or authorization grant.
-   - Verify that the system rejects the replay.
+## Documentation requirements
 
-3. Privilege Violation
-   - Attempt to execute a Technician-only operation using a Lab Operator identity.
-   - Verify that local authorization enforcement denies the request.
-
-## Attack Documentation
-
-Each attack must document:
-
-- Attacker objective and prerequisites.
-- Injected input or malicious behavior.
-- Expected security mechanism.
-- Observed result.
-- Supporting traces or screenshots.
-- Residual risk.
-
-## Security Constraints
-
-- Attacks must only target the group's own test environment.
-- No third-party BLE devices or accounts may be targeted.
-- Attack results must be reproducible.
-
-## Development Status
-
-Not implemented yet.
+Each attack documents the attacker objective and prerequisites, injected behavior, expected
+security mechanism, observed result and residual risk.

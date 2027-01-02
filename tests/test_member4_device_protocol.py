@@ -9,8 +9,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from authority.pki import create_ca, issue_certificate
 
-from common.handshake import SecureSessionAdapterImpl, create_device_protocol
+from common.handshake import (
+    SecureSessionAdapterImpl, create_device_protocol, _extract_roles, _extract_subject_id,
+    _verify_client_chain,
+)
 from common.message_codec import decode_handshake, encode_handshake
 from client.ble_client import MockBleTransport, SecureLabBleClient, SERVICE_UUID
 from client.models import AuthSession, DiscoveredDevice, Role
@@ -72,14 +76,20 @@ class _Channel:
 
 
 def _build():
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_cert = _cert("SecureLabBLE Test CA", ca_key, None, ca_key, ca=True)
+    ca_key, ca_cert = create_ca("SecureLabBLE Test CA", validity_days=30)
     client_id = "1" * 32
     device_id = "2" * 32
-    client_key, client_cert, client_pem, client_key_pem = _identity(
-        client_id, ca_cert, ca_key, client_auth=True
+    client_key, client_cert = issue_certificate(
+        ca_cert, ca_key, client_id, "user-client", roles=["lab-operator"], validity_days=30
     )
-    device_key, device_cert, device_pem, _ = _identity(device_id, ca_cert, ca_key)
+    device_key, device_cert = issue_certificate(
+        ca_cert, ca_key, device_id, "device", validity_days=30
+    )
+    client_pem = client_cert.public_bytes(serialization.Encoding.PEM)
+    client_key_pem = client_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    device_pem = device_cert.public_bytes(serialization.Encoding.PEM)
     trusted = {
         client_cert.fingerprint(hashes.SHA256()): client_id,
         device_cert.fingerprint(hashes.SHA256()): device_id,
@@ -110,6 +120,86 @@ def _build():
         if cert.fingerprint(hashes.SHA256()) in revoked else None,
     )
     return adapter, auth, ctx, client_id, device_id, revoked, client_cert
+
+
+def test_device_certificate_profile_rejects_missing_roles_and_conflicting_identity():
+    ca_key, ca_cert = create_ca("SecureLabBLE Strict Profile CA", validity_days=30)
+    user_id = "3" * 32
+    _, valid_cert = issue_certificate(
+        ca_cert, ca_key, user_id, "user-client", roles=["lab-operator"], validity_days=30
+    )
+    assert _extract_subject_id(valid_cert) == user_id
+    assert _extract_roles(valid_cert) == ("lab-operator",)
+
+    bad_role_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, user_id),
+        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "role:root"),
+    ])
+    bad_role_cert = (
+        x509.CertificateBuilder()
+        .subject_name(bad_role_name)
+        .issuer_name(ca_cert.subject)
+        .public_key(valid_cert.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    with pytest.raises(HandshakeError) as exc:
+        _extract_roles(bad_role_cert)
+    assert exc.value.reason_code == "CERT_PROFILE_INVALID"
+
+    conflicting_san = x509.SubjectAlternativeName([
+        x509.UniformResourceIdentifier(f"urn:securelabble:user-client/{'4' * 32}")
+    ])
+    conflicting_cert = (
+        x509.CertificateBuilder()
+        .subject_name(valid_cert.subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(valid_cert.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(conflicting_san, critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    with pytest.raises(HandshakeError) as exc:
+        _extract_subject_id(conflicting_cert)
+    assert exc.value.reason_code == "PEER_IDENTITY_INVALID"
+
+
+def test_device_handshake_rejects_client_certificate_with_extra_eku():
+    ca_key, ca_cert = create_ca("SecureLabBLE EKU CA", validity_days=30)
+    user_id = "5" * 32
+    _, valid_cert = issue_certificate(
+        ca_cert, ca_key, user_id, "user-client", roles=["auditor"], validity_days=30
+    )
+    invalid_cert = (
+        x509.CertificateBuilder()
+        .subject_name(valid_cert.subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(valid_cert.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                          data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                          crl_sign=False, encipher_only=None, decipher_only=None),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    with pytest.raises(HandshakeError) as exc:
+        _verify_client_chain([invalid_cert], ca_cert)
+    assert exc.value.reason_code == "CERT_PROFILE_INVALID"
 
 
 @pytest.mark.asyncio
@@ -205,6 +295,15 @@ async def test_device_protocol_rejects_grant_changed_after_client_signature():
 @pytest.mark.asyncio
 async def test_real_protocol_through_protected_device_and_mock_ble(tmp_path):
     device, _, _ = make_device(tmp_path, "storage-cabinet", protocol=None)
+    # Use Member 1's actual certificate profile for the real handshake test.
+    ca_key, ca_cert = create_ca("SecureLabBLE E2E Root CA", validity_days=30)
+    device_key, device_cert = issue_certificate(
+        ca_cert, ca_key, device.identity.device_id, "device", validity_days=30
+    )
+    device.identity.certificate = device_cert
+    device.identity.chain = [device_cert]
+    device.identity.private_key = device_key
+    device.identity.trust_anchor = ca_cert
     device.session_protocol = create_device_protocol()
     gatt = DeviceGattServer(device)
     address = "AA:BB:CC:DD:EE:77"
@@ -221,7 +320,9 @@ async def test_real_protocol_through_protected_device_and_mock_ble(tmp_path):
     )
 
     subject_id = "9" * 32
-    client_key, client_cert = PKI.issue(subject_id, roles=("lab-operator",))
+    client_key, client_cert = issue_certificate(
+        ca_cert, ca_key, subject_id, "user-client", roles=["lab-operator"], validity_days=30
+    )
     client_cert_pem = client_cert.public_bytes(serialization.Encoding.PEM)
     client_key_pem = client_key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()

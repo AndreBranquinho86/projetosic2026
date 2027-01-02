@@ -1,0 +1,8 @@
+SecureLabBLE controlled attack: Unauthorized Client
+Attacker: Mallory, presenting a valid user-client certificate signed by an unrelated CA.
+Expected: certificate-chain validation rejects the client before session installation.
+Observed: Handshake rejected: HANDSHAKE_FAILED (Handshake failed: Handshake response timed out.)
+Device handshakes accepted: 0
+Device handshakes failed:   1
+Active secure session:      no
+ATTACK BLOCKED

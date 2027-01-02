@@ -269,47 +269,53 @@ def _device_error(message: str, reason_code: str = "HANDSHAKE_FAILED"):
 
 
 def _extract_subject_id(cert: x509.Certificate) -> str:
-    """Extract the stable 128-bit subject identifier from an issued client certificate.
+    """Extract the single 128-bit identity defined by authority.pki.
 
-    Provisional profile until Member 1 finalizes the certificate OID/SAN convention:
-    accept a 32-character lowercase hex CN/UID, or a URI/DNS SAN whose final
-    component is that identifier. Never fall back to the BLE address.
+    SecureLabBLE certificates bind the identity in CN and SAN URI/DNS values.
+    All valid identity-bearing values must resolve to the same identifier.
     """
     import re
-    candidates = []
-    for attr in cert.subject:
-        if attr.oid.dotted_string in {"2.5.4.3", "0.9.2342.19200300.100.1.1"}:
-            candidates.append(str(attr.value).strip().lower())
+
+    values = [
+        str(attribute.value).lower()
+        for attribute in cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+    ]
     try:
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        candidates.extend(str(v).strip().lower() for v in san.get_values_for_type(x509.UniformResourceIdentifier))
-        candidates.extend(str(v).strip().lower() for v in san.get_values_for_type(x509.DNSName))
+        values.extend(
+            value.lower()
+            for value in san.get_values_for_type(x509.UniformResourceIdentifier)
+        )
+        values.extend(
+            value.lower() for value in san.get_values_for_type(x509.DNSName)
+        )
     except x509.ExtensionNotFound:
         pass
-    for candidate in candidates:
-        tail = candidate.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
-        if re.fullmatch(r"[0-9a-f]{32}", tail):
-            return tail
-    raise _device_error("Client certificate has no valid 128-bit subject identifier.",
-                        "PEER_IDENTITY_INVALID")
+
+    identities = {
+        value.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        for value in values
+        if re.fullmatch(r"[0-9a-f]{32}", value.rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    }
+    if len(identities) != 1:
+        raise _device_error(
+            "Client certificate must contain exactly one consistent 128-bit identity.",
+            "PEER_IDENTITY_INVALID",
+        )
+    return next(iter(identities))
 
 
 def _extract_roles(cert: x509.Certificate) -> tuple[str, ...]:
-    """Read provisional role attributes from OU fields (e.g. 'role:technician').
+    """Extract and strictly validate the Authority's OU=role:<role> attributes."""
+    from device.constants import KNOWN_ROLES
 
-    The exact certificate role extension is intentionally pending Member 1's PKI
-    profile. An empty tuple means the certificate carries no role restriction.
-    """
-    roles: list[str] = []
-    for attr in cert.subject:
-        if attr.oid == x509.oid.NameOID.ORGANIZATIONAL_UNIT_NAME:
-            raw = str(attr.value).strip().lower()
-            if raw.startswith("role:"):
-                role = raw[5:].strip()
-                if role:
-                    roles.append(role)
-            elif raw in {"lab-operator", "technician", "auditor", "incident-responder"}:
-                roles.append(raw)
+    ous = cert.subject.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATIONAL_UNIT_NAME)
+    roles = [str(attribute.value)[5:] for attribute in ous if str(attribute.value).startswith("role:")]
+    if len(roles) != len(ous) or not roles or any(role not in KNOWN_ROLES for role in roles):
+        raise _device_error(
+            "Client certificate has missing, malformed or unrecognized role attributes.",
+            "CERT_PROFILE_INVALID",
+        )
     return tuple(dict.fromkeys(roles))
 
 
@@ -317,74 +323,88 @@ def _verify_client_chain(
     cert_chain: list[x509.Certificate],
     trust_anchor: x509.Certificate,
 ) -> None:
-    """Validate validity, issuer links, P-256 key and signatures up to pinned root."""
+    """Validate the client chain against the exact Authority-issued X.509 profile."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric import ec as _ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID
     from datetime import datetime, timezone
 
     if not cert_chain:
         raise _device_error("Client certificate chain is empty.", "CERTIFICATE_INVALID")
-    root = trust_anchor
+
     now = datetime.now(timezone.utc)
+    root = trust_anchor
     try:
         root_bc = root.extensions.get_extension_for_class(x509.BasicConstraints).value
-        if not root_bc.ca:
-            raise _device_error("Configured trust anchor is not a CA.", "CERTIFICATE_INVALID")
-        if not (root.not_valid_before_utc <= now <= root.not_valid_after_utc):
-            raise _device_error("Trust anchor is outside its validity period.", "CERTIFICATE_EXPIRED")
+        root_ku = root.extensions.get_extension_for_class(x509.KeyUsage).value
     except x509.ExtensionNotFound as exc:
-        raise _device_error("Trust anchor lacks BasicConstraints.", "CERTIFICATE_INVALID") from exc
+        raise _device_error(
+            "Trust anchor lacks required CA constraints or key usage.", "CERTIFICATE_INVALID"
+        ) from exc
+    root_pub = root.public_key()
+    if (
+        not root_bc.ca
+        or not root_ku.key_cert_sign
+        or root.subject != root.issuer
+        or not isinstance(root_pub, _ec.EllipticCurvePublicKey)
+        or not isinstance(root_pub.curve, _ec.SECP256R1)
+    ):
+        raise _device_error("Configured trust anchor is not a valid P-256 root CA.", "CERTIFICATE_INVALID")
+    if not (root.not_valid_before_utc <= now <= root.not_valid_after_utc):
+        raise _device_error("Trust anchor is outside its validity period.", "CERTIFICATE_EXPIRED")
+    try:
+        root_pub.verify(root.signature, root.tbs_certificate_bytes, _ec.ECDSA(root.signature_hash_algorithm))
+    except InvalidSignature as exc:
+        raise _device_error("Trust anchor self-signature is invalid.", "CERTIFICATE_INVALID") from exc
 
-    chain = cert_chain
-    for index, cert in enumerate(chain):
+    # The current Authority profile issues leaves directly from a path-length-zero root.
+    # Keep chain support explicit, but reject a path that violates that root constraint.
+    if root_bc.path_length is not None and len(cert_chain) - 1 > root_bc.path_length:
+        raise _device_error("Client certificate chain exceeds root path-length constraint.", "CERT_CHAIN_INVALID")
+
+    for index, cert in enumerate(cert_chain):
         if not (cert.not_valid_before_utc <= now <= cert.not_valid_after_utc):
-            raise _device_error("Client certificate is outside its validity period.",
-                                "CERTIFICATE_EXPIRED")
+            raise _device_error("Client certificate is outside its validity period.", "CERTIFICATE_EXPIRED")
         pub = cert.public_key()
         if not isinstance(pub, _ec.EllipticCurvePublicKey) or not isinstance(pub.curve, _ec.SECP256R1):
             raise _device_error("Client certificate must use ECDSA P-256.", "INVALID_KEY_TYPE")
-        issuer = chain[index + 1] if index + 1 < len(chain) else root
+        issuer = cert_chain[index + 1] if index + 1 < len(cert_chain) else root
         if cert.issuer != issuer.subject:
             raise _device_error("Client certificate issuer mismatch.", "CERT_CHAIN_INVALID")
         issuer_pub = issuer.public_key()
-        if not isinstance(issuer_pub, _ec.EllipticCurvePublicKey):
+        if not isinstance(issuer_pub, _ec.EllipticCurvePublicKey) or not isinstance(issuer_pub.curve, _ec.SECP256R1):
             raise _device_error("Unsupported certificate issuer key.", "CERT_CHAIN_INVALID")
         try:
-            issuer_pub.verify(cert.signature, cert.tbs_certificate_bytes,
-                              _ec.ECDSA(cert.signature_hash_algorithm))
+            issuer_pub.verify(
+                cert.signature, cert.tbs_certificate_bytes, _ec.ECDSA(cert.signature_hash_algorithm)
+            )
         except InvalidSignature as exc:
-            raise _device_error("Client certificate signature is invalid.",
-                                "CERT_CHAIN_INVALID") from exc
-        if index < len(chain) - 1:
+            raise _device_error("Client certificate signature is invalid.", "CERT_CHAIN_INVALID") from exc
+
+        if index < len(cert_chain) - 1:
             try:
                 bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
-                if not bc.ca:
-                    raise _device_error("Intermediate certificate is not a CA.",
-                                        "CERT_CHAIN_INVALID")
+                ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
             except x509.ExtensionNotFound as exc:
-                raise _device_error("Intermediate certificate lacks BasicConstraints.",
-                                    "CERT_CHAIN_INVALID") from exc
-    leaf = chain[0]
+                raise _device_error("Intermediate certificate lacks CA constraints or key usage.", "CERT_CHAIN_INVALID") from exc
+            if not bc.ca or not ku.key_cert_sign:
+                raise _device_error("Intermediate certificate is not authorized to issue certificates.", "CERT_CHAIN_INVALID")
+
+    leaf = cert_chain[0]
     try:
         bc = leaf.extensions.get_extension_for_class(x509.BasicConstraints).value
-        if bc.ca:
-            raise _device_error("Client leaf certificate cannot be a CA.", "CERT_PROFILE_INVALID")
-    except x509.ExtensionNotFound:
-        pass
-    try:
         ku = leaf.extensions.get_extension_for_class(x509.KeyUsage).value
-        if not ku.digital_signature:
-            raise _device_error("Client certificate lacks digitalSignature usage.",
-                                "CERT_PROFILE_INVALID")
-    except x509.ExtensionNotFound:
-        pass
-    try:
         eku = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-        if x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
-            raise _device_error("Client certificate is not valid for client authentication.",
-                                "CERT_PROFILE_INVALID")
-    except x509.ExtensionNotFound:
-        pass
+    except x509.ExtensionNotFound as exc:
+        raise _device_error("Client certificate lacks a required X.509 extension.", "CERT_PROFILE_INVALID") from exc
+    if bc.ca or not ku.digital_signature:
+        raise _device_error("Client certificate has invalid CA constraints or key usage.", "CERT_PROFILE_INVALID")
+    if set(eku) != {ExtendedKeyUsageOID.CLIENT_AUTH}:
+        raise _device_error("Client certificate must have exactly the clientAuth EKU.", "CERT_PROFILE_INVALID")
+
+    # These checks mirror authority.pki.validate_certificate(profile='user-client').
+    _extract_subject_id(leaf)
+    _extract_roles(leaf)
 
 
 class _DeviceSecureSession:
@@ -415,9 +435,10 @@ class _DeviceSecureSession:
         if self._closed:
             raise _device_error("Secure session is closed.", "SESSION_CLOSED")
         is_close = len(record) >= 2 and record[1] == 2
+        from .secure_record import RecordError as CommonRecordError
         try:
             plaintext = self._layer.unprotect(record)
-        except RecordError as exc:
+        except CommonRecordError as exc:
             reason = "REPLAY_DETECTED" if "sequence" in str(exc).lower() or "replay" in str(exc).lower() else "INTEGRITY_FAILURE"
             from device.session_interface import RecordError as DeviceRecordError
             raise DeviceRecordError(str(exc), reason) from exc
